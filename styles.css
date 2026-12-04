@@ -93,3 +93,7 @@ pre.out{white-space:pre-wrap;background:var(--deep);border-radius:12px;padding:1
 .brand{font-size:26px;font-weight:800;letter-spacing:.3px}
 .brand em{font-style:normal;color:var(--blue-soft)}
 .search{position:relative}
+.overlay{position:fixed;inset:0;background:#000b;z-index:40;display:flex;align-items:flex-end;justify-content:center}
+.sheet{background:var(--bg);border-top-left-radius:22px;border-top-right-radius:22px;width:100%;max-width:560px;padding:16px 16px calc(var(--safe-bottom) + 20px);display:flex;flex-direction:column;gap:12px}
+.qrbox{background:#fff;border-radius:16px;padding:8px;width:min(86vw,360px);align-self:center}
+.qrbox svg{display:block;width:100%;height:auto}

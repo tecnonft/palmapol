@@ -6,8 +6,8 @@ const base = new URL('./vendor/', import.meta.url).href;
 let mrzWorkerP = null;
 let textWorkerP = null;
 
-function makeWorker() {
-  return self.Tesseract.createWorker('eng', 1, {
+function makeWorker(lang = 'eng') {
+  return self.Tesseract.createWorker(lang, 1, {
     workerPath: base + 'worker.min.js',
     corePath: base + 'core',
     langPath: base + 'lang',
@@ -18,7 +18,8 @@ function makeWorker() {
 
 export function mrzWorker() {
   if (!mrzWorkerP) {
-    mrzWorkerP = makeWorker().then(async (w) => {
+    // Modelo entrenado para la letra OCR-B de la MRZ (DoubangoTelecom, BSD-3).
+    mrzWorkerP = makeWorker('mrz').then(async (w) => {
       await w.setParameters({
         tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<',
         tessedit_pageseg_mode: '6',
@@ -43,8 +44,8 @@ function textWorker() {
 export function warmUp() { mrzWorker().catch(() => {}); }
 
 // Convierte una zona de imagen a gris con contraste alto (mejora la MRZ).
-export function toCanvas(source, sx, sy, sw, sh, maxW = 1400) {
-  const scale = Math.min(1, maxW / sw);
+export function toCanvas(source, sx, sy, sw, sh, maxW = 1400, minW = 1000) {
+  const scale = sw < minW ? minW / sw : Math.min(1, maxW / sw);
   const c = document.createElement('canvas');
   c.width = Math.round(sw * scale);
   c.height = Math.round(sh * scale);
@@ -155,7 +156,9 @@ function fecha(yymmdd, futuro) {
 const nombreLimpio = (s) => (s || '').replace(/</g, ' ').replace(/\s+/g, ' ').trim();
 
 // Nombre desde la línea MRZ: APELLIDOS<<NOMBRE<<<... (lo que va tras '<<' de relleno se ignora).
+const DIG2LET = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 8: 'B', 6: 'G' };
 function nombreDesdeLinea(raw) {
+  raw = raw.replace(/[0125869]/g, (d) => DIG2LET[d] || d);
   const parts = raw.split('<<').filter((x, i) => i < 2);
   const ap = (parts[0] || '').replace(/</g, ' ').trim();
   const no = (parts[1] || '').replace(/</g, ' ').trim();
@@ -206,3 +209,56 @@ export function findDomicilio(text) {
   }
   return out.join(', ').replace(/\s+/g, ' ').trim();
 }
+
+// ---------- Anverso del DNI / documentos sin MRZ ----------
+const MESES = { ENE: '01', FEB: '02', MAR: '03', ABR: '04', MAY: '05', JUN: '06', JUL: '07', AGO: '08', SEP: '09', SET: '09', OCT: '10', NOV: '11', DIC: '12' };
+function fechasEn(text) {
+  const out = [];
+  const re = /\b(\d{2})[ .\/-]*(\d{2}|[A-Z]{3})[ .\/-]*(\d{4})\b/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const mm = /^\d+$/.test(m[2]) ? m[2] : MESES[m[2]];
+    if (mm && +mm >= 1 && +mm <= 12 && +m[1] >= 1 && +m[1] <= 31) out.push({ d: `${m[1]}/${mm}/${m[3]}`, y: +m[3] });
+  }
+  return out;
+}
+const LETRAS_DNI = 'TRWAGMYFPDXBNJZSQVHLCKE';
+function dniValido(n) {
+  const m = n.match(/^([XYZ]?)(\d{7,8})([A-Z])$/);
+  if (!m) return false;
+  const num = +((m[1] ? 'XYZ'.indexOf(m[1]) : '') + m[2]);
+  return LETRAS_DNI[num % 23] === m[3];
+}
+function despuesDe(lines, re) {
+  const i = lines.findIndex((l) => re.test(l));
+  if (i < 0) return '';
+  const same = lines[i].replace(re, '').replace(/^[^A-ZÁÉÍÓÚÑ]+/, '').trim();
+  if (same.length >= 2 && !/[a-z]{3}/.test(same)) return same;
+  const isName = (l) => /^[A-ZÁÉÍÓÚÑÜ' -]{2,}$/.test(l || '') && !/NOMBRE|SEXO|NACIONAL|FECHA|APELLIDO|DOCUMENTO|VÁLIDO|VALIDO/.test(l);
+  const out = [];
+  for (let j = i + 1; j <= i + 2 && isName(lines[j]); j++) out.push(lines[j].trim());
+  return out.join(' ');
+}
+// Extrae lo que pueda del texto libre de un documento (sin MRZ). Siempre con confianza baja.
+export function parseFront(text) {
+  const T = text.toUpperCase().replace(/[|]/g, 'I');
+  const lines = T.split('\n').map((l) => l.trim()).filter(Boolean);
+  const out = { origen: 'ocr', confianza: 'baja' };
+  const cand = (T.replace(/\s/g, ' ').match(/\b[XYZ0-9]?\d{7}[ -]?[A-Z]\b/g) || []).map((x) => x.replace(/[ -]/g, ''));
+  const dni = cand.find(dniValido) || cand[0];
+  if (dni) { out.numDoc = dni; out.tipoDoc = /^[XYZ]/.test(dni) ? 'NIE/TIE' : 'DNI'; }
+  if (/PERMISO DE CONDUC|DRIVING LICEN/.test(T)) out.tipoDoc = 'Permiso de conducir';
+  const ap = despuesDe(lines, /APELLIDOS|SURNAME|COGNOMS/);
+  const no = despuesDe(lines, /NOMBRE|GIVEN NAME|NOM\b/);
+  const nombre = [no, ap].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  if (nombre) out.nombre = nombre;
+  const fs = fechasEn(T);
+  const now = new Date().getFullYear();
+  const nac = fs.filter((f) => f.y < now - 13).sort((a, b) => a.y - b.y)[0];
+  const cad = fs.filter((f) => f.y >= now).sort((a, b) => b.y - a.y)[0];
+  if (nac) out.fechaNac = nac.d;
+  if (cad) out.caducidad = cad.d;
+  if (/ESP\b|ESPAÑ|ESPAN/.test(T) && out.tipoDoc === 'DNI') out.nacionalidad = 'España';
+  return out;
+}
+export const hayDatos = (o) => !!(o.numDoc || o.nombre);

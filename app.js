@@ -1,8 +1,9 @@
 // PalmaPOL — versión 1 (todo en local, sin servidor)
 import { db, uid, persist } from './db.js';
 import * as ocr from './ocr.js';
+import * as share from './share.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -50,6 +51,21 @@ function toast(msg) {
   el.classList.add('show');
   clearTimeout(toastT);
   toastT = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+// Ventana con el código QR para que el compañero lo escanee.
+async function showQr(titulo, payload) {
+  const text = await share.encode({ de: cfg.placa, ...payload });
+  const svg = share.qrSvg(text);
+  const ov = document.createElement('div');
+  ov.className = 'overlay';
+  ov.innerHTML = `<div class="sheet"><div class="row between"><b style="font-size:18px">${esc(titulo)}</b><button class="back" id="qrClose">Cerrar</button></div>
+    ${svg ? `<div class="qrbox">${svg}</div><span class="muted" style="text-align:center">Tu compañero abre PalmaPOL → <b>NUEVA FILIACIÓN</b> (o <b>Recibir</b>) y enfoca este código. No hace falta Internet.</span>`
+    : '<div class="alert">Hay demasiados datos para un solo código. Comparte las filiaciones de una en una.</div>'}</div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
+  ov.querySelector('#qrClose').onclick = close;
 }
 
 async function copy(text) {
@@ -158,7 +174,10 @@ async function vHome() {
     </div>
     <a class="big orange" href="#/nuevo">${ICON.pin}<div><b>NUEVO SERVICIO</b><span>Aviso de emisora · calle y navegar</span></div></a>
     <a class="big blue" href="#/scan">${ICON.scan}<div><b>NUEVA FILIACIÓN</b><span>Abre la cámara al momento</span></div></a>
-    <a class="btn" href="#/ficha/nueva" style="justify-content:flex-start">${ICON.pen} Filiación a mano (sin documento)</a>
+    <div class="grid2">
+      <a class="btn" href="#/ficha/nueva" style="justify-content:flex-start">${ICON.pen} A mano</a>
+      <a class="btn" href="#/scan" style="justify-content:flex-start">${ICON.scan.replace('<svg', '<svg width="20" height="20"')} Recibir de compañero</a>
+    </div>
     ${act ? `
       <h2>Servicio abierto</h2>
       <div class="card">
@@ -186,13 +205,17 @@ function parseAviso(text) {
   const tipo = cfg.tipos.find((x) => low.includes(x.toLowerCase()))
     || cfg.tipos.find((x) => low.includes(x.toLowerCase().split(' ')[0]) && x.split(' ')[0].length > 4);
   if (tipo) out.tipo = tipo;
+  // Quita el tipo del texto para no confundir "vía pública" con una calle.
+  let t2 = t;
+  if (tipo) t2 = t2.replace(new RegExp(tipo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), ' ');
+  t2 = t2.replace(/v[ií]a p[uú]blica/ig, ' ');
   const re = new RegExp(`${VIAS}\\s+([^,.;]+?)(?:\\s*(?:,|n[ºo°.]?|número|numero)?\\s*(\\d+[a-zA-Z]?))?(?=[,.;]|\\s+(?:en|con|por|requirente|requiere|hay|un|una)\\b|$)`, 'i');
-  const m = t.match(re);
+  const m = t2.match(re);
   if (m) {
     let via = m[1];
     via = via.charAt(0).toUpperCase() + via.slice(1).toLowerCase();
     if (/^c\/$/i.test(via) || /^calle$/i.test(via)) via = 'C/';
-    let nombre = m[2].trim().replace(/\b\w/g, (c) => c.toUpperCase());
+    const nombre = m[2].trim().toLowerCase().split(/\s+/).map((w) => (['de', 'del', 'la', 'las', 'los', "d'", 'en'].includes(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
     out.direccion = `${via} ${nombre}${m[3] ? ', ' + m[3] : ''}`.replace(/\s+/g, ' ');
   }
   return out;
@@ -265,7 +288,7 @@ async function vScan() {
   $app.innerHTML = `
     <div class="row between"><a class="back" href="#/">‹ Cerrar</a><span class="muted small">${act ? esc(act.tipo || 'Servicio') + ' · ' + hora(act.creado) : 'Sin servicio abierto'}</span></div>
     <div class="col" style="text-align:center;gap:2px"><h1 style="font-size:21px">Enfoca el reverso del documento</h1>
-      <span class="muted">DNI · NIE/TIE · pasaporte (página de la foto)</span></div>
+      <span class="muted">DNI · NIE/TIE · pasaporte · o el QR de tu compañero</span></div>
     <div class="cam"><video id="v" playsinline muted autoplay></video>
       <div class="guide"><div class="mrz"></div></div><div class="status" id="st">Iniciando cámara…</div></div>
     <span class="hint">Encaja el documento en el recuadro, con las líneas &lt;&lt;&lt; abajo. Se lee solo. La imagen no se guarda.</span>
@@ -324,14 +347,27 @@ async function vScan() {
     stopCam();
     setSt('Leyendo foto…');
     const img = await createImageBitmap(file);
-    const full = ocr.toCanvas(img, 0, 0, img.width, img.height, 1800);
-    // Prueba la mitad inferior (donde suele estar la MRZ) y luego la imagen entera.
-    const bottom = ocr.toCanvas(img, 0, Math.round(img.height * 0.45), img.width, Math.round(img.height * 0.55), 1800);
-    if (await processPhoto([bottom, full], full)) return;
+    const W = img.width, H = img.height;
+    const full = ocr.toCanvas(img, 0, 0, W, H, 1800, 1400);
+    // La MRZ suele estar abajo: prueba franjas inferiores, luego centro y la imagen entera.
+    const strip = (y0, y1) => ocr.toCanvas(img, 0, Math.round(H * y0), W, Math.round(H * (y1 - y0)), 1800, 1400);
+    const zonas = [strip(0.5, 1), strip(0.65, 1), strip(0.3, 0.8), full];
+    if (await processPhoto(zonas, full)) return;
+    // Sin MRZ (p. ej. anverso del DNI): lectura de texto libre.
+    setSt('Sin MRZ · leyendo texto…');
+    try {
+      const datos = ocr.parseFront(await ocr.readTextFrom(full));
+      if (ocr.hayDatos(datos)) {
+        done = true;
+        const f = await crearFiliacion(datos);
+        go(`#/ficha/${f.id}`);
+        return;
+      }
+    } catch (err) { /* sigue */ }
     if (img.close) img.close();
     done = false;
-    setSt('No se encuentra la MRZ');
-    if (confirm('No he podido leer la zona MRZ. ¿Rellenar a mano?')) go('#/ficha/nueva');
+    setSt('No he podido leer el documento');
+    if (confirm('No he podido leer el documento. Prueba con el reverso (las líneas <<<), más luz y sin reflejos. ¿Rellenar a mano?')) go('#/ficha/nueva');
   });
 
   try {
@@ -358,6 +394,18 @@ async function vScan() {
       const gx = box.width * 0.06, gw = box.width * 0.88;
       const gy = box.height * 0.22, gh = box.height * 0.54; // todo el recuadro, con margen
       const sx = (gx + offX) / scale, sy = (gy + offY) / scale, sw = gw / scale, sh = gh / scale;
+      // ¿Es un QR de PalmaPOL de un compañero?
+      try {
+        const qr = share.findQr(video);
+        if (qr) {
+          done = true; stopCam(); setSt('Recibiendo…');
+          const p = await share.decode(qr);
+          const r = await share.importar(p);
+          toast(`Recibido de ${p.de || 'compañero'}: ${r.nF} filiación${r.nF === 1 ? '' : 'es'}`);
+          if (p.s) go(`#/servicio/${p.s.id}`); else if (p.f && p.f[0]) go(`#/ficha/${p.f[0].id}`); else go('#/');
+          break;
+        }
+      } catch (e) { /* no era un QR válido */ }
       const c = ocr.toCanvas(video, sx, sy, sw, sh, 1400);
       tries++;
       try {
@@ -394,7 +442,7 @@ async function vFicha(id) {
   const act = await servicioActivo();
   const todos = await servicios();
   const base = f || { nombre: '', tipoDoc: 'DNI', numDoc: '', nacionalidad: '', fechaNac: '', domicilio: '', telefono: '', condicion: 'Identificado', observaciones: '', servicioId: act ? act.id : null };
-  const scanned = base.origen === 'mrz';
+  const scanned = base.origen === 'mrz' || base.origen === 'ocr';
   const low = scanned && base.confianza === 'baja';
   const inp = (k, label, extra = '') => `
     <div class="field ${low && ['nombre', 'numDoc', 'fechaNac'].includes(k) ? 'lowconf' : ''}" data-f="${k}">
@@ -408,7 +456,7 @@ async function vFicha(id) {
       <span class="pill ${f ? 'ok' : 'blue'}" id="saved">${f ? '<span class="dot"></span>Guardado · ' + hora(f.actualizado) : 'Se guarda al escribir'}</span>
     </div>
     <div class="col" style="gap:2px"><h1 style="font-size:22px">${scanned ? 'Confirmar filiación' : 'Filiación a mano'}</h1>
-      <span class="muted">${scanned ? (low ? 'Leído de la MRZ con dudas: revisa lo marcado' : 'Leído de la MRZ. Revisa y completa lo que falte.') : 'Se guarda sola desde el primer dato.'}</span></div>
+      <span class="muted">${base.origen === 'ocr' ? 'Leído del anverso (sin MRZ): revisa todos los datos.' : scanned ? (low ? 'Leído de la MRZ con dudas: revisa lo marcado' : 'Leído de la MRZ. Revisa y completa lo que falte.') : 'Se guarda sola desde el primer dato.'}</span></div>
     ${inp('nombre', 'Nombre y apellidos', 'autocomplete="off" autocapitalize="characters"')}
     <div class="grid2" style="grid-template-columns:2fr 3fr">
       <div class="field"><label for="f_tipoDoc">Documento</label>
@@ -442,9 +490,10 @@ async function vFicha(id) {
       <select id="f_servicioId" data-k="servicioId"><option value="">Sin servicio (pendiente)</option>${servOpts}</select></div>
     <div class="sticky-bottom">
       <div class="alert" id="falta" hidden>${ICON.warn}<span></span></div>
-      <div class="grid2">
+      <div class="grid2" style="grid-template-columns:1fr 1fr 2fr">
         <button class="btn lg" id="copiar">Copiar</button>
-        <a class="btn lg primary" href="#/scan">Siguiente persona</a>
+        <button class="btn lg" id="qrF" aria-label="Compartir con QR">QR</button>
+        <a class="btn lg primary" href="#/scan">Siguiente</a>
       </div>
     </div>
     ${f ? '<button class="btn danger" id="borrar">Eliminar esta ficha</button>' : ''}`;
@@ -514,6 +563,12 @@ async function vFicha(id) {
     saveSoon();
   }));
   document.getElementById('copiar').onclick = () => copy(fichaTexto(state));
+  document.getElementById('qrF').onclick = async () => {
+    if (!f) { toast('Escribe algún dato primero'); return; }
+    clearTimeout(timer); await save();
+    const serv = f.servicioId ? await db.get('servicios', f.servicioId) : null;
+    showQr('Compartir filiación', { servicio: serv, filiaciones: [f] });
+  };
   const del = document.getElementById('borrar');
   if (del) del.onclick = async () => {
     if (!confirm('¿Eliminar esta ficha? No se puede deshacer.')) return;
@@ -547,7 +602,7 @@ async function vServicio(id) {
     <h2>Filiaciones (${fs.length})</h2>
     <div class="list">
       ${fs.map((f) => `<a class="item" href="#/ficha/${f.id}"><span class="t">${hora(f.creado)}</span>
-        <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.condicion || '')} · ${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')}</span></span>
+        <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.condicion || '')} · ${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')}${f.agente && f.agente !== cfg.placa ? ' · ' + esc(f.agente) : ''}</span></span>
         ${faltan(f).length ? '<span class="code warn">Falta</span>' : ''}</a>`).join('')}
       <div class="grid2"><a class="btn ghost" href="#/scan">+ Escanear</a><a class="btn ghost" href="#/ficha/nueva">+ A mano</a></div>
     </div>
@@ -563,6 +618,7 @@ async function vServicio(id) {
     <div class="field"><label for="s_codigo">Código de resolución</label>
       <select id="s_codigo"><option value="">— Elegir código —</option>${codigos.map((c) => `<option ${c === s.codigo ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
     <div class="field"><label for="s_res">Detalle de la resolución</label><input id="s_res" value="${esc(s.resolucion)}" placeholder="Ej.: se requiere a los moradores, cesan las molestias"></div>
+    <button class="btn lg" id="qrS">Compartir con mi compañero (QR)</button>
     <div class="sticky-bottom"><div class="grid2">
       <button class="btn lg" id="copiarS">Copiar servicio</button>
       <button class="btn lg ${s.cerrado ? '' : 'primary'}" id="cerrar">${s.cerrado ? 'Reabrir' : 'Cerrar servicio'}</button>
@@ -591,6 +647,7 @@ async function vServicio(id) {
     await save(); vServicio(id);
   }));
   document.getElementById('copiarS').onclick = async () => copy(await servicioTexto(cur));
+  document.getElementById('qrS').onclick = async () => { clearTimeout(timer); await save(); showQr('Compartir servicio', { servicio: cur, filiaciones: fs }); };
   document.getElementById('cerrar').onclick = async () => {
     if (!cur.cerrado && !cur.codigo && !confirm('No has elegido código de resolución. ¿Cerrar igualmente?')) return;
     cur.cerrado = !cur.cerrado; cur.cerradoEn = Date.now();
