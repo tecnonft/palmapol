@@ -2,8 +2,9 @@
 import { db, uid, persist } from './db.js';
 import * as ocr from './ocr.js';
 import * as share from './share.js';
+import * as sync from './sync.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -20,6 +21,7 @@ const DEFAULTS = {
   condiciones: ['Identificado', 'Requirente', 'Testigo', 'Víctima', 'Perjudicado', 'Conductor', 'Investigado',
     'Detenido', 'Padre/Madre/Tutor', 'Otro'],
   horasServicioActivo: 4,
+  equipo: '',
 };
 let cfg = { ...DEFAULTS };
 
@@ -102,6 +104,9 @@ function mapsUrl(s) {
 const go = (hash) => { location.hash = hash; };
 
 // ---------- Datos ----------
+// Guarda en la nube si la sincronización está activa (no bloquea la interfaz).
+const cloud = (kind, obj) => { try { sync.push(kind, obj); } catch (e) { /* */ } };
+
 async function servicios() {
   return (await db.all('servicios')).sort((a, b) => b.creado - a.creado);
 }
@@ -170,7 +175,7 @@ async function vHome() {
     <div class="row between">
       <div class="col" style="gap:2px"><span class="brand">Palma<em>POL</em></span>
       <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) : '<a href="#/ajustes" style="color:var(--warn)">Pon tu nº de placa en Ajustes</a>'}</span></div>
-      <span class="pill blue">Datos solo en este iPhone</span>
+      <span class="pill ${sync.isStarted() ? 'ok' : 'blue'}">${sync.isStarted() ? '<span class="dot"></span>Equipo conectado' : (cfg.equipo ? 'Conectando…' : 'Datos solo en este iPhone')}</span>
     </div>
     <a class="big orange" href="#/nuevo">${ICON.pin}<div><b>NUEVO SERVICIO</b><span>Aviso de emisora · calle y navegar</span></div></a>
     <a class="big blue" href="#/scan">${ICON.scan}<div><b>NUEVA FILIACIÓN</b><span>Abre la cámara al momento</span></div></a>
@@ -270,6 +275,7 @@ async function vNuevo() {
     if (!s.tipo && !s.direccion && !s.notas.length) { toast('Escribe al menos el aviso o la calle'); return; }
     if (navegar) window.open(mapsUrl(s), '_blank'); // antes de cualquier espera, para que iOS no lo bloquee
     await db.put('servicios', s);
+    cloud('servicios', s);
     go(`#/servicio/${s.id}`);
   }
   document.getElementById('solo').onclick = () => crear(false);
@@ -430,7 +436,8 @@ async function crearFiliacion(datos = {}) {
     ...datos,
   };
   await db.put('filiaciones', f);
-  gps().then(async (p) => { if (p) { const cur = await db.get('filiaciones', f.id); if (cur && !cur.gps) { cur.gps = p; await db.put('filiaciones', cur); } } });
+  cloud('filiaciones', f);
+  gps().then(async (p) => { if (p) { const cur = await db.get('filiaciones', f.id); if (cur && !cur.gps) { cur.gps = p; await db.put('filiaciones', cur); cloud('filiaciones', cur); } } });
   return f;
 }
 
@@ -533,6 +540,7 @@ async function vFicha(id) {
       f = { ...f, ...state, actualizado: now };
       await db.put('filiaciones', f);
     }
+    cloud('filiaciones', f);
     savedEl.className = 'pill ok';
     savedEl.innerHTML = `<span class="dot"></span>Guardado · ${hora(now)}`;
   }
@@ -627,7 +635,7 @@ async function vServicio(id) {
 
   let timer;
   const cur = { ...s };
-  const save = async () => { await db.put('servicios', cur); };
+  const save = async () => { await db.put('servicios', cur); cloud('servicios', cur); };
   const bind = (elId, key, ev = 'input') => document.getElementById(elId).addEventListener(ev, (e) => {
     cur[key] = e.target.value;
     if (key === 'direccion') document.getElementById('irBtn').href = mapsUrl(cur);
@@ -745,6 +753,13 @@ async function vAjustes() {
     <div class="field"><label for="a_mapas">Navegar con</label>
       <select id="a_mapas"><option value="apple" ${cfg.mapas === 'apple' ? 'selected' : ''}>Apple Maps</option><option value="google" ${cfg.mapas === 'google' ? 'selected' : ''}>Google Maps</option></select></div>
     <div class="field"><label for="a_horas">Un servicio se considera abierto durante (horas)</label><input id="a_horas" type="number" min="1" max="24" value="${cfg.horasServicioActivo}"></div>
+    <h2>Sincronización con tu compañero</h2>
+    <div class="card" style="gap:8px">
+      <span class="soft small">Poned los dos el <b>mismo código de equipo</b>. Hace de contraseña: con él, todo lo que cree uno le aparece al otro al momento, cifrado. Sin él, nadie puede ver vuestros datos.</span>
+      <div class="field"><label for="a_equipo">Código de equipo</label><input id="a_equipo" value="${esc(cfg.equipo)}" autocomplete="off" autocapitalize="none" placeholder="Ej.: 4518-4521-nocturno"></div>
+      <div class="row" style="gap:8px"><span class="pill ${sync.isStarted() ? 'ok' : 'blue'}" id="syncEstado">${sync.isStarted() ? '<span class="dot"></span>Sincronizando' : 'Sin sincronizar'}</span>
+        <button class="btn" id="probarSync" style="min-height:40px">Guardar y conectar</button></div>
+    </div>
     <div class="field"><label for="a_codigos">Códigos de resolución (uno por línea)</label><textarea id="a_codigos" rows="8">${esc(cfg.codigos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_tipos">Tipos de servicio (uno por línea)</label><textarea id="a_tipos" rows="8">${esc(cfg.tipos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_cond">Condiciones de la persona (una por línea)</label><textarea id="a_cond" rows="6">${esc(cfg.condiciones.join('\n'))}</textarea></div>
@@ -764,6 +779,21 @@ async function vAjustes() {
     cfg.horasServicioActivo = Math.max(1, +document.getElementById('a_horas').value || 4);
     cfg.codigos = lines('a_codigos'); cfg.tipos = lines('a_tipos'); cfg.condiciones = lines('a_cond');
     await saveCfg(); toast('Ajustes guardados');
+  };
+  document.getElementById('probarSync').onclick = async () => {
+    cfg.equipo = document.getElementById('a_equipo').value.trim();
+    await saveCfg();
+    const est = document.getElementById('syncEstado');
+    if (!cfg.equipo) { sync.stop(); est.className = 'pill blue'; est.textContent = 'Sin sincronizar'; toast('Sincronización desactivada'); return; }
+    est.className = 'pill blue'; est.textContent = 'Conectando…';
+    try {
+      await sync.start(cfg.equipo, { onChange: liveRefresh });
+      est.className = 'pill ok'; est.innerHTML = '<span class="dot"></span>Sincronizando';
+      toast('Conectado con tu equipo');
+    } catch (e) {
+      est.className = 'pill warn'; est.textContent = 'No se pudo conectar';
+      toast('Revisa la conexión a Internet');
+    }
   };
   document.getElementById('exp').onclick = async () => {
     const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
@@ -825,10 +855,20 @@ async function route() {
   }
 }
 
-window.addEventListener('hashchange', route);
+// Refresca la pantalla cuando llegan datos del compañero, sin molestar si estás escribiendo.
+let pendingRefresh = false;
+function liveRefresh() {
+  const a = document.activeElement;
+  if (a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) { pendingRefresh = true; return; }
+  route();
+}
+document.addEventListener('focusout', () => { if (pendingRefresh) { pendingRefresh = false; setTimeout(liveRefresh, 100); } });
+
+window.addEventListener('hashchange', () => { pendingRefresh = false; route(); });
 (async () => {
   await loadCfg();
   persist();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   route();
+  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh }).catch(() => {});
 })();

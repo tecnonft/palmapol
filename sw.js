@@ -1,8 +1,8 @@
 // Hace que PalmaPOL funcione sin conexión y se actualice sola.
-const CACHE = 'palmapol-v1.1.0';
-const APP = ['./', 'index.html', 'styles.css', 'app.js', 'db.js', 'ocr.js', 'share.js', 'manifest.webmanifest',
+const CACHE = 'palmapol-v1.2.0';
+const APP = ['./', 'index.html', 'styles.css', 'app.js', 'db.js', 'ocr.js', 'share.js', 'sync.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
-const VENDOR = ['vendor/tesseract.min.js', 'vendor/worker.min.js', 'vendor/mrz.js', 'vendor/qr.js', 'vendor/lang/eng.traineddata.gz', 'vendor/lang/mrz.traineddata.gz',
+const VENDOR = ['vendor/tesseract.min.js', 'vendor/worker.min.js', 'vendor/mrz.js', 'vendor/qr.js', 'vendor/firebase.js', 'vendor/lang/eng.traineddata.gz', 'vendor/lang/mrz.traineddata.gz',
   'vendor/core/tesseract-core-simd-lstm.wasm.js', 'vendor/core/tesseract-core-lstm.wasm.js',
   'vendor/core/tesseract-core-relaxedsimd-lstm.wasm.js'];
 
