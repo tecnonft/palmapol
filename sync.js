@@ -12,7 +12,7 @@ const CONFIG = {
   messagingSenderId: '157314704948',
   appId: '1:157314704948:web:538234b6bd35abda8c8c61',
 };
-const STORES = ['servicios', 'filiaciones'];
+const STORES = ['servicios', 'filiaciones', 'turnos'];
 
 let app = null, fs = null, teamId = null, key = null;
 let started = false, onChange = null, listeners = [];

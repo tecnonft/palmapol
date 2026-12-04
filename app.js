@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.3.1';
+const VERSION = '1.4.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -21,6 +21,8 @@ const DEFAULTS = {
   condiciones: ['Identificado', 'Requirente', 'Testigo', 'Víctima', 'Perjudicado', 'Conductor', 'Investigado',
     'Detenido', 'Padre/Madre/Tutor', 'Otro'],
   horasServicioActivo: 4,
+  horasTurno: 10,
+  unidad: '',
   equipo: '',
 };
 let cfg = { ...DEFAULTS };
@@ -110,6 +112,14 @@ const cloud = (kind, obj) => { try { sync.push(kind, obj); } catch (e) { /* */ }
 async function servicios() {
   return (await db.all('servicios')).sort((a, b) => b.creado - a.creado);
 }
+async function turnos() {
+  return (await db.all('turnos')).sort((a, b) => b.inicio - a.inicio);
+}
+// Turno abierto = el último sin cerrar cuyo inicio está dentro de la ventana de horas configurada.
+async function turnoActivo() {
+  const lim = Date.now() - (cfg.horasTurno || 10) * 3600e3;
+  return (await turnos()).find((t) => !t.cerrado && t.inicio > lim) || null;
+}
 async function filiaciones() {
   return (await db.all('filiaciones')).sort((a, b) => b.creado - a.creado);
 }
@@ -169,7 +179,9 @@ function setTabs(tab, show = true) {
 async function vHome() {
   setTabs('home');
   const act = await servicioActivo();
-  const hoy = (await servicios()).filter((s) => Date.now() - s.creado < 14 * 3600e3);
+  const turno = await turnoActivo();
+  const todos = await servicios();
+  const hoy = turno ? todos.filter((s) => s.turnoId === turno.id) : todos.filter((s) => Date.now() - s.creado < 14 * 3600e3);
   const nFil = act ? (await filiaciones()).filter((f) => f.servicioId === act.id).length : 0;
   $app.innerHTML = `
     <div class="row between">
@@ -177,6 +189,13 @@ async function vHome() {
       <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) : '<a href="#/ajustes" style="color:var(--warn)">Pon tu nº de placa en Ajustes</a>'}</span></div>
       <span class="pill ${sync.isStarted() ? 'ok' : 'blue'}">${sync.isStarted() ? '<span class="dot"></span>Equipo conectado' : (cfg.equipo ? 'Conectando…' : 'Datos solo en este iPhone')}</span>
     </div>
+    ${turno ? `
+      <a class="card link" href="#/turno" style="flex-direction:row;align-items:center;justify-content:space-between;border:1px solid #2A3340">
+        <span class="col" style="gap:2px"><b style="font-size:15px">${esc(turno.unidad || 'Turno')}</b>
+        <span class="muted small">${[turno.agente, turno.companero].filter(Boolean).join(' · ')} · desde ${hora(turno.inicio)}</span></span>
+        <span class="pill ok"><span class="dot"></span>En turno</span>
+      </a>`
+    : `<a class="big" href="#/turno" style="background:#1A1F26;min-height:72px"><svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:var(--blue-soft)"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg><div><b style="font-size:19px">INICIAR TURNO</b><span style="color:var(--muted)">Unidad y compañero · agrupa los servicios</span></div></a>`}
     <a class="big orange" href="#/nuevo">${ICON.pin}<div><b>NUEVO SERVICIO</b><span>Aviso de emisora · calle y navegar</span></div></a>
     <a class="big blue" href="#/scan">${ICON.scan}<div><b>NUEVA FILIACIÓN</b><span>Abre la cámara al momento</span></div></a>
     <div class="grid2">
@@ -198,6 +217,56 @@ async function vHome() {
       <span class="muted">${hoy.length} servicios</span>
     </a>`;
   ocr.warmUp();
+}
+
+// ----- Turno -----
+async function vTurno() {
+  setTabs('home', false);
+  const t = await turnoActivo();
+  if (t) {
+    const ss = (await servicios()).filter((x) => x.turnoId === t.id);
+    $app.innerHTML = `
+      <div class="row between"><a class="back" href="#/">‹ Inicio</a><span class="pill ok"><span class="dot"></span>En turno</span></div>
+      <h1>Turno en curso</h1>
+      <div class="card" style="gap:6px">
+        <div class="row between"><span class="muted small">UNIDAD</span><b>${esc(t.unidad || '—')}</b></div>
+        <div class="row between"><span class="muted small">AGENTES</span><b>${[t.agente, t.companero].filter(Boolean).join(' · ') || '—'}</b></div>
+        <div class="row between"><span class="muted small">INICIO</span><b>${fechaCorta(t.inicio)} · ${hora(t.inicio)}</b></div>
+        <div class="row between"><span class="muted small">SERVICIOS</span><b>${ss.length}</b></div>
+      </div>
+      <a class="btn lg primary" href="#/fin">Ver hoja de fin de turno</a>
+      <button class="btn lg" id="cerrarT">Finalizar turno</button>
+      <span class="muted small" style="text-align:center">Al finalizar, los próximos servicios empezarán un turno nuevo. Nada se borra.</span>`;
+    document.getElementById('cerrarT').onclick = async () => {
+      if (!confirm('¿Finalizar el turno? Los servicios siguientes irán a un turno nuevo.')) return;
+      t.cerrado = true; t.fin = Date.now();
+      await db.put('turnos', t); cloud('turnos', t);
+      toast('Turno finalizado'); go('#/');
+    };
+    return;
+  }
+  $app.innerHTML = `
+    <div class="row between"><a class="back" href="#/">‹ Inicio</a></div>
+    <h1>Iniciar turno</h1>
+    <span class="muted">Se agruparán aquí todos los servicios de las próximas ${cfg.horasTurno || 10} horas, aunque pasen de medianoche.</span>
+    <div class="field"><label for="t_unidad">Unidad</label><input id="t_unidad" value="${esc(cfg.unidad)}" autocomplete="off" placeholder="Ej.: Unidad Nocturna 1 / Z-12"></div>
+    <div class="grid2">
+      <div class="field"><label for="t_placa">Tu carné / placa</label><input id="t_placa" value="${esc(cfg.placa)}" inputmode="numeric"></div>
+      <div class="field"><label for="t_comp">Compañero (carné)</label><input id="t_comp" value="${esc(cfg.companero)}" inputmode="numeric"></div>
+    </div>
+    <div class="field"><label for="t_horas">Duración del turno (horas)</label><input id="t_horas" type="number" min="1" max="24" value="${cfg.horasTurno || 10}"></div>
+    <div class="sticky-bottom"><button class="btn lg primary" id="empezar">EMPEZAR TURNO</button></div>`;
+  document.getElementById('empezar').onclick = async () => {
+    cfg.unidad = document.getElementById('t_unidad').value.trim();
+    cfg.placa = document.getElementById('t_placa').value.trim();
+    cfg.companero = document.getElementById('t_comp').value.trim();
+    cfg.horasTurno = Math.max(1, +document.getElementById('t_horas').value || 10);
+    await saveCfg();
+    const turno = { id: uid(), inicio: Date.now(), cerrado: false, unidad: cfg.unidad, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno };
+    await db.put('turnos', turno); cloud('turnos', turno);
+    toast('Turno iniciado'); go('#/');
+  };
+  document.getElementById('t_unidad').focus();
 }
 
 // ----- Nuevo servicio -----
@@ -264,8 +333,9 @@ async function vNuevo() {
   });
   aviso.focus();
   async function crear(navegar) {
+    const turno = await turnoActivo();
     const s = {
-      id: uid(), creado: t0, agente: cfg.placa,
+      id: uid(), creado: t0, agente: cfg.placa, turnoId: turno ? turno.id : null,
       tipo: tipo.value === '__otro' ? document.getElementById('otro').value.trim() : tipo.value,
       direccion: dir.value.trim(),
       incidencia: document.getElementById('inc').value.trim(),
@@ -722,16 +792,31 @@ async function vPersonas() {
 // ----- Hoja de fin de turno -----
 async function vFin() {
   setTabs('home', true);
+  const turno = await turnoActivo();
+  const todosT = await turnos();
+  // Si hay turno activo lo usamos; si no, el último turno; si no hay turnos, por ventana de horas.
+  const sel = sessionStorage.getItem('finTurno');
+  const turnoSel = sel ? todosT.find((t) => t.id === sel) : (turno || todosT[0] || null);
   const horas = +(sessionStorage.getItem('finHoras') || 12);
-  const ss = (await servicios()).filter((s) => Date.now() - s.creado < horas * 3600e3).sort((a, b) => a.creado - b.creado);
+  const all = await servicios();
+  let ss, cab;
+  if (turnoSel) {
+    ss = all.filter((s) => s.turnoId === turnoSel.id).sort((a, b) => a.creado - b.creado);
+    cab = `${esc(turnoSel.unidad || 'Turno')} · ${[turnoSel.agente, turnoSel.companero].filter(Boolean).join(' · ')} · ${fechaCorta(turnoSel.inicio)} ${hora(turnoSel.inicio)}`;
+  } else {
+    ss = all.filter((s) => Date.now() - s.creado < horas * 3600e3).sort((a, b) => a.creado - b.creado);
+    cab = `${cfg.placa ? 'Agente ' + esc(cfg.placa) : ''} · últimas ${horas} h`;
+  }
   const fs = await filiaciones();
   const n = (id) => fs.filter((f) => f.servicioId === id).length;
-  const texto = ss.map((s) => `${hora(s.creado)} · ${s.direccion || 'Sin dirección'} · ${s.tipo || 'Servicio'} · ${codeOf(s.codigo) || 'SIN CÓDIGO'}${s.resolucion ? ' — ' + s.resolucion : ''}`).join('\n');
+  const texto = [cab, ''].concat(ss.map((s) => `${hora(s.creado)} · ${s.direccion || 'Sin dirección'} · ${s.tipo || 'Servicio'} · ${codeOf(s.codigo) || 'SIN CÓDIGO'}${s.resolucion ? ' — ' + s.resolucion : ''}`)).join('\n');
+  const selector = todosT.length
+    ? `<select id="selTurno" style="width:auto;min-height:38px;font-size:13px;max-width:60%">${todosT.slice(0, 20).map((t) => `<option value="${t.id}" ${turnoSel && t.id === turnoSel.id ? 'selected' : ''}>${esc(t.unidad || 'Turno')} · ${fechaCorta(t.inicio).slice(0, 5)} ${hora(t.inicio)}</option>`).join('')}</select>`
+    : `<select id="horas" style="width:auto;min-height:38px;font-size:13px">${[8, 10, 12, 24].map((h) => `<option value="${h}" ${h === horas ? 'selected' : ''}>Últimas ${h} h</option>`).join('')}</select>`;
   $app.innerHTML = `
-    <div class="row between"><a class="back" href="#/">‹ Inicio</a>
-      <select id="horas" style="width:auto;min-height:38px;font-size:13px">${[8, 10, 12, 24].map((h) => `<option value="${h}" ${h === horas ? 'selected' : ''}>Últimas ${h} h</option>`).join('')}</select></div>
+    <div class="row between"><a class="back" href="#/">‹ Inicio</a>${selector}</div>
     <div class="col" style="gap:2px"><h1>Hoja de fin de turno</h1>
-      <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) + ' · ' : ''}${ss.length} servicios · ${ss.reduce((a, s) => a + n(s.id), 0)} filiaciones</span></div>
+      <span class="muted">${esc(cab)} · ${ss.length} servicios · ${ss.reduce((a, s) => a + n(s.id), 0)} filiaciones</span></div>
     <div class="list">${ss.map((s) => `
       <a class="card link ${s.codigo ? '' : 'warn'}" href="#/servicio/${s.id}" style="gap:3px;padding:10px 14px">
         <div class="row between"><b style="font-size:15px">${hora(s.creado)} · ${esc(s.tipo || 'Servicio')}</b><span class="code ${s.codigo ? '' : 'warn'}">${s.codigo ? esc(codeOf(s.codigo)) : 'Falta'}</span></div>
@@ -742,7 +827,10 @@ async function vFin() {
       <button class="btn lg primary" id="copiarHoja">COPIAR HOJA COMPLETA</button>
       <button class="btn" id="copiarFil">Copiar filiaciones del turno</button>
     </div>`;
-  document.getElementById('horas').onchange = (e) => { sessionStorage.setItem('finHoras', e.target.value); vFin(); };
+  const horasSel = document.getElementById('horas');
+  if (horasSel) horasSel.onchange = (e) => { sessionStorage.setItem('finHoras', e.target.value); vFin(); };
+  const tSel = document.getElementById('selTurno');
+  if (tSel) tSel.onchange = (e) => { sessionStorage.setItem('finTurno', e.target.value); vFin(); };
   document.getElementById('copiarHoja').onclick = () => copy(texto || 'Sin servicios');
   document.getElementById('copiarFil').onclick = async () => {
     const parts = [];
@@ -849,6 +937,7 @@ async function route() {
   try {
     switch (view) {
       case '': case undefined: return await vHome();
+      case 'turno': return await vTurno();
       case 'nuevo': return await vNuevo();
       case 'scan': return await vScan();
       case 'ficha': return await vFicha(arg);
