@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -293,8 +293,8 @@ async function vScan() {
   const act = await servicioActivo();
   $app.innerHTML = `
     <div class="row between"><a class="back" href="#/">‹ Cerrar</a><span class="muted small">${act ? esc(act.tipo || 'Servicio') + ' · ' + hora(act.creado) : 'Sin servicio abierto'}</span></div>
-    <div class="col" style="text-align:center;gap:2px"><h1 style="font-size:21px">Enfoca el reverso del documento</h1>
-      <span class="muted">DNI · NIE/TIE · pasaporte · o el QR de tu compañero</span></div>
+    <div class="col" style="text-align:center;gap:2px"><h1 style="font-size:21px">Enfoca el documento</h1>
+      <span class="muted">DNI (cara o reverso) · NIE/TIE · pasaporte · o el QR de tu compañero</span></div>
     <div class="cam"><video id="v" playsinline muted autoplay></video>
       <div class="guide"><div class="mrz"></div></div><div class="status" id="st">Iniciando cámara…</div></div>
     <span class="hint">Encaja el documento en el recuadro, con las líneas &lt;&lt;&lt; abajo. Se lee solo. La imagen no se guarda.</span>
@@ -418,8 +418,18 @@ async function vScan() {
         const ok = await processCanvas(c, true, () => ocr.toCanvas(video, 0, 0, vw, vh, 1800));
         if (ok) break;
       } catch (e) { /* sigue intentando */ }
-      if (tries === 12) setSt('Acerca o aleja un poco el documento');
-      if (tries === 30) setSt('¿No lee? Usa «Hacer foto»');
+      // Si tras unos intentos no hay MRZ, prueba a leer la CARA del DNI (nombre y número van delante).
+      if ((tries === 16 || tries === 34) && !done) {
+        setSt('Leyendo la cara del documento…');
+        try {
+          const fc = ocr.toCanvas(video, 0, 0, vw, vh, 1800, 1400);
+          const datos = ocr.parseFront(await ocr.readTextFrom(fc));
+          if (ocr.hayDatos(datos)) { done = true; stopCam(); const f = await crearFiliacion(datos); go(`#/ficha/${f.id}`); break; }
+        } catch (e) { /* sigue */ }
+        setSt('Buscando datos…');
+      }
+      if (tries === 12) setSt('Acércalo o aléjalo un poco, con buena luz');
+      if (tries === 46) setSt('¿No lee? Usa «Hacer foto»');
     }
     await new Promise((r) => setTimeout(r, 150));
   }
