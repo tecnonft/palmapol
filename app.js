@@ -1,0 +1,777 @@
+// PalmaPOL — versión 1 (todo en local, sin servidor)
+import { db, uid, persist } from './db.js';
+import * as ocr from './ocr.js';
+
+const VERSION = '1.0.0';
+const $app = document.getElementById('app');
+
+// ---------- Ajustes por defecto (editables en Ajustes) ----------
+const DEFAULTS = {
+  placa: '',
+  companero: '',
+  mapas: 'apple',
+  ciudad: 'Palma',
+  tipos: ['Molestias por ruidos', 'Discusión en vía pública', 'Conflicto familiar', 'Accidente de circulación',
+    'Posible robo', 'Venta ambulante', 'Control de tráfico', 'Persona sospechosa', 'Requerimiento ciudadano'],
+  codigos: ['90.10 · Servicio sin actuación', '90.20 · Resuelto sin realizar informe',
+    '90.30 · Finalizado, se realizará informe', '90.50 · Informe judicial en sala de atestados',
+    '90.60 · Finalizado con detenido', 'Servicio nulo', 'CNP · Lo resuelve Policía Nacional'],
+  condiciones: ['Identificado', 'Requirente', 'Testigo', 'Víctima', 'Perjudicado', 'Conductor', 'Investigado',
+    'Detenido', 'Padre/Madre/Tutor', 'Otro'],
+  horasServicioActivo: 4,
+};
+let cfg = { ...DEFAULTS };
+
+async function loadCfg() {
+  const row = await db.get('ajustes', 'cfg');
+  cfg = { ...DEFAULTS, ...(row ? row.v : {}) };
+}
+async function saveCfg() { await db.put('ajustes', { k: 'cfg', v: cfg }); }
+
+// ---------- Utilidades ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const hora = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fechaCorta = (t) => { const d = new Date(t); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; };
+const codeOf = (s) => (s || '').split(' · ')[0];
+const ICON = {
+  pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><path d="M12 7v6M9 10h6"/></svg>',
+  scan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="7" y="8" width="10" height="8" rx="1"/><path d="M9.5 11h5M9.5 13.5h3"/></svg>',
+  go: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 18-8-8 18-2-8Z"/></svg>',
+  pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#F5B83D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>',
+};
+
+let toastT;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  toast('Copiado');
+}
+
+function gps() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+    );
+  });
+}
+
+function mapsUrl(s) {
+  const dest = s.direccion ? `${s.direccion}, ${cfg.ciudad}` : (s.gps ? `${s.gps.lat},${s.gps.lng}` : cfg.ciudad);
+  const q = encodeURIComponent(dest);
+  return cfg.mapas === 'google'
+    ? `https://www.google.com/maps/dir/?api=1&destination=${q}&travelmode=driving`
+    : `https://maps.apple.com/?daddr=${q}&dirflg=d`;
+}
+
+const go = (hash) => { location.hash = hash; };
+
+// ---------- Datos ----------
+async function servicios() {
+  return (await db.all('servicios')).sort((a, b) => b.creado - a.creado);
+}
+async function filiaciones() {
+  return (await db.all('filiaciones')).sort((a, b) => b.creado - a.creado);
+}
+// Servicio abierto = el último sin cerrar creado en las últimas X horas.
+async function servicioActivo() {
+  const lim = Date.now() - cfg.horasServicioActivo * 3600e3;
+  return (await servicios()).find((s) => !s.cerrado && s.creado > lim) || null;
+}
+
+const CAMPOS_CLAVE = [
+  ['nombre', 'nombre'],
+  ['numDoc', 'documento'],
+  ['domicilio', 'domicilio'],
+  ['telefono', 'teléfono'],
+];
+function faltan(f) {
+  return CAMPOS_CLAVE.filter(([k]) => !(f[k] && f[k].trim()) && !f[k + 'Estado']).map(([, n]) => n);
+}
+
+function fichaTexto(f) {
+  const est = (k) => (f[k] && f[k].trim()) || (f[k + 'Estado'] ? f[k + 'Estado'] : '—');
+  const lines = [
+    `${(f.condicion || 'Identificado').toUpperCase()}: ${f.nombre || '—'}`,
+    `${f.tipoDoc || 'Documento'}: ${f.numDoc || est('numDoc')}`,
+  ];
+  if (f.nacionalidad) lines.push(`Nacionalidad: ${f.nacionalidad}`);
+  if (f.fechaNac) lines.push(`F. nacimiento: ${f.fechaNac}`);
+  lines.push(`Domicilio: ${est('domicilio')}`);
+  lines.push(`Teléfono: ${est('telefono')}`);
+  if (f.observaciones) lines.push(`Observaciones: ${f.observaciones}`);
+  return lines.join('\n');
+}
+
+async function servicioTexto(s) {
+  const fs = (await filiaciones()).filter((f) => f.servicioId === s.id).sort((a, b) => a.creado - b.creado);
+  const out = [`${hora(s.creado)} · ${s.tipo || 'Servicio'} · ${s.direccion || 'sin dirección'}`];
+  if (s.incidencia) out.push(`Incidencia: ${s.incidencia}`);
+  if (s.notas && s.notas.length) {
+    out.push('', 'Anotaciones:');
+    s.notas.forEach((n) => out.push(`- ${hora(n.t)} ${n.texto}`));
+  }
+  if (fs.length) {
+    out.push('', `Filiaciones (${fs.length}):`);
+    fs.forEach((f, i) => out.push('', `${i + 1}. ${fichaTexto(f)}`));
+  }
+  if (s.codigo || s.resolucion) out.push('', `Resolución: ${[codeOf(s.codigo), s.resolucion].filter(Boolean).join(' — ')}`);
+  return out.join('\n');
+}
+
+// ---------- Vistas ----------
+function setTabs(tab, show = true) {
+  document.body.classList.toggle('notabs', !show);
+  $app.classList.toggle('full', !show);
+  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+}
+
+async function vHome() {
+  setTabs('home');
+  const act = await servicioActivo();
+  const hoy = (await servicios()).filter((s) => Date.now() - s.creado < 14 * 3600e3);
+  const nFil = act ? (await filiaciones()).filter((f) => f.servicioId === act.id).length : 0;
+  $app.innerHTML = `
+    <div class="row between">
+      <div class="col" style="gap:2px"><span class="brand">Palma<em>POL</em></span>
+      <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) : '<a href="#/ajustes" style="color:var(--warn)">Pon tu nº de placa en Ajustes</a>'}</span></div>
+      <span class="pill blue">Datos solo en este iPhone</span>
+    </div>
+    <a class="big orange" href="#/nuevo">${ICON.pin}<div><b>NUEVO SERVICIO</b><span>Aviso de emisora · calle y navegar</span></div></a>
+    <a class="big blue" href="#/scan">${ICON.scan}<div><b>NUEVA FILIACIÓN</b><span>Abre la cámara al momento</span></div></a>
+    <a class="btn" href="#/ficha/nueva" style="justify-content:flex-start">${ICON.pen} Filiación a mano (sin documento)</a>
+    ${act ? `
+      <h2>Servicio abierto</h2>
+      <div class="card">
+        <a href="#/servicio/${act.id}" class="col">
+          <div class="row between"><b style="font-size:18px">${esc(act.tipo || 'Servicio')}</b><span class="muted">${hora(act.creado)}</span></div>
+          <span class="soft" style="font-size:14px">${esc(act.direccion || 'Sin dirección')}</span>
+        </a>
+        <div class="row"><span class="pill blue">${nFil} filiaciones</span>
+          <a class="pill" style="margin-left:auto;background:var(--orange);color:var(--on-orange);padding:8px 14px;font-size:13px;font-weight:800" href="${esc(mapsUrl(act))}" target="_blank" rel="noopener">IR ›</a></div>
+      </div>` : '<div class="empty">No hay ningún servicio abierto</div>'}
+    <a class="card link" href="#/fin" style="flex-direction:row;align-items:center;justify-content:space-between">
+      <span class="row" style="font-weight:700">${ICON.doc.replace('<svg', '<svg width="22" height="22" fill="none" stroke="#93B4F8" stroke-width="1.8"')} Hoja de fin de turno</span>
+      <span class="muted">${hoy.length} servicios</span>
+    </a>`;
+  ocr.warmUp();
+}
+
+// ----- Nuevo servicio -----
+const VIAS = '(calle|c\\/|carrer|avenida|avinguda|avda\\.?|av\\.?|plaza|pla[çc]a|pl\\.?|paseo|passeig|pg\\.?|camino|cam[ií]|carretera|ctra\\.?|ronda|v[ií]a|traves[ií]a|pasaje|polígono|urbanización)';
+function parseAviso(text) {
+  const out = {};
+  const t = text.trim();
+  if (!t) return out;
+  const low = t.toLowerCase();
+  const tipo = cfg.tipos.find((x) => low.includes(x.toLowerCase()))
+    || cfg.tipos.find((x) => low.includes(x.toLowerCase().split(' ')[0]) && x.split(' ')[0].length > 4);
+  if (tipo) out.tipo = tipo;
+  const re = new RegExp(`${VIAS}\\s+([^,.;]+?)(?:\\s*(?:,|n[ºo°.]?|número|numero)?\\s*(\\d+[a-zA-Z]?))?(?=[,.;]|\\s+(?:en|con|por|requirente|requiere|hay|un|una)\\b|$)`, 'i');
+  const m = t.match(re);
+  if (m) {
+    let via = m[1];
+    via = via.charAt(0).toUpperCase() + via.slice(1).toLowerCase();
+    if (/^c\/$/i.test(via) || /^calle$/i.test(via)) via = 'C/';
+    let nombre = m[2].trim().replace(/\b\w/g, (c) => c.toUpperCase());
+    out.direccion = `${via} ${nombre}${m[3] ? ', ' + m[3] : ''}`.replace(/\s+/g, ' ');
+  }
+  return out;
+}
+
+async function vNuevo() {
+  setTabs('home', false);
+  const t0 = Date.now();
+  $app.innerHTML = `
+    <div class="row between"><a class="back" href="#/">‹ Cancelar</a><span class="muted">Hora de aviso: ${hora(t0)}</span></div>
+    <h1>Nuevo servicio</h1>
+    <div class="field"><label for="aviso">Aviso (dicta con el micrófono del teclado)</label>
+      <textarea id="aviso" placeholder="Ej.: Molestias por ruidos en calle Ejemplo 12, segundo A. Requirente la vecina del primero."></textarea></div>
+    <div class="field"><label for="tipo">Tipo de servicio</label>
+      <select id="tipo"><option value="">— Elegir —</option>${cfg.tipos.map((x) => `<option>${esc(x)}</option>`).join('')}<option value="__otro">Otro…</option></select></div>
+    <div class="field" id="otroBox" hidden><label for="otro">Otro tipo</label><input id="otro" placeholder="Escribe el tipo de servicio"></div>
+    <div class="field"><label for="dir">Calle y número</label><input id="dir" autocomplete="off" placeholder="C/ ..., nº"></div>
+    <div class="grid2">
+      <div class="field"><label for="inc">Nº incidencia</label><input id="inc" inputmode="numeric" placeholder="Opcional"></div>
+      <div class="field"><label>Ubicación</label><div class="muted" id="gpsTxt" style="min-height:46px;display:flex;align-items:center">Obteniendo GPS…</div></div>
+    </div>
+    <div class="sticky-bottom">
+      <div class="grid2" style="grid-template-columns:1fr 2fr">
+        <button class="btn lg" id="solo">Solo crear</button>
+        <button class="btn lg primary" id="ir">CREAR E IR ${ICON.go}</button>
+      </div>
+      <span class="hint">Se abre ${cfg.mapas === 'google' ? 'Google Maps' : 'Apple Maps'} (cámbialo en Ajustes)</span>
+    </div>`;
+  let pos = null;
+  gps().then((p) => { pos = p; const el = document.getElementById('gpsTxt'); if (el) el.textContent = p ? `Guardada (±${p.acc} m)` : 'Sin GPS'; });
+  const aviso = document.getElementById('aviso');
+  const tipo = document.getElementById('tipo');
+  const dir = document.getElementById('dir');
+  let tocadoTipo = false, tocadoDir = false;
+  tipo.addEventListener('change', () => { tocadoTipo = true; document.getElementById('otroBox').hidden = tipo.value !== '__otro'; });
+  dir.addEventListener('input', () => { tocadoDir = true; });
+  aviso.addEventListener('input', () => {
+    const p = parseAviso(aviso.value);
+    if (p.tipo && !tocadoTipo) tipo.value = p.tipo;
+    if (p.direccion && !tocadoDir) dir.value = p.direccion;
+  });
+  aviso.focus();
+  async function crear(navegar) {
+    const s = {
+      id: uid(), creado: t0, agente: cfg.placa,
+      tipo: tipo.value === '__otro' ? document.getElementById('otro').value.trim() : tipo.value,
+      direccion: dir.value.trim(),
+      incidencia: document.getElementById('inc').value.trim(),
+      notas: aviso.value.trim() ? [{ t: t0, texto: aviso.value.trim(), agente: cfg.placa }] : [],
+      gps: pos, codigo: '', resolucion: '', cerrado: false,
+    };
+    if (!s.tipo && !s.direccion && !s.notas.length) { toast('Escribe al menos el aviso o la calle'); return; }
+    if (navegar) window.open(mapsUrl(s), '_blank'); // antes de cualquier espera, para que iOS no lo bloquee
+    await db.put('servicios', s);
+    go(`#/servicio/${s.id}`);
+  }
+  document.getElementById('solo').onclick = () => crear(false);
+  document.getElementById('ir').onclick = () => crear(true);
+}
+
+// ----- Escáner -----
+let camStream = null;
+function stopCam() {
+  if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
+}
+
+async function vScan() {
+  setTabs('home', false);
+  const act = await servicioActivo();
+  $app.innerHTML = `
+    <div class="row between"><a class="back" href="#/">‹ Cerrar</a><span class="muted small">${act ? esc(act.tipo || 'Servicio') + ' · ' + hora(act.creado) : 'Sin servicio abierto'}</span></div>
+    <div class="col" style="text-align:center;gap:2px"><h1 style="font-size:21px">Enfoca el reverso del documento</h1>
+      <span class="muted">DNI · NIE/TIE · pasaporte (página de la foto)</span></div>
+    <div class="cam"><video id="v" playsinline muted autoplay></video>
+      <div class="guide"><div class="mrz"></div></div><div class="status" id="st">Iniciando cámara…</div></div>
+    <span class="hint">Encaja el documento en el recuadro, con las líneas &lt;&lt;&lt; abajo. Se lee solo. La imagen no se guarda.</span>
+    <div class="sticky-bottom"><div class="grid2">
+      <a class="btn lg" href="#/ficha/nueva">Escribir a mano</a>
+      <label class="btn lg primary" style="text-transform:none;letter-spacing:0;font-size:16px;color:#fff">Hacer foto<input id="foto" type="file" accept="image/*" capture="environment" hidden></label>
+    </div></div>`;
+  const video = document.getElementById('v');
+  const st = document.getElementById('st');
+  const setSt = (t) => { if (st) st.textContent = t; };
+  let done = false;
+  const myHash = location.hash;
+
+  async function finish(found, source) {
+    if (done) return;
+    done = true;
+    // Fotograma completo solo en memoria, para buscar el domicilio. Nunca se guarda.
+    const sourceCanvas = typeof source === 'function' ? source() : source;
+    stopCam();
+    setSt('Leído ✓');
+    const datos = ocr.mrzToFicha(found);
+    // Segundo intento: domicilio (solo DNI español), con la misma imagen y sin guardarla.
+    if (sourceCanvas && datos.tipoDoc === 'DNI') {
+      setSt('Leyendo domicilio…');
+      try { const dom = ocr.findDomicilio(await ocr.readTextFrom(sourceCanvas)); if (dom) { datos.domicilio = dom; datos.domicilioOCR = true; } } catch (e) { /* sigue sin domicilio */ }
+    }
+    const f = await crearFiliacion(datos);
+    go(`#/ficha/${f.id}`);
+  }
+
+  async function processCanvas(c, strict, full) {
+    const text = await ocr.readMrzFrom(c);
+    const found = ocr.findMrz(text, strict);
+    if (found) await finish(found, full);
+    return !!found;
+  }
+  // Para fotos: prueba varias zonas y prefiere una lectura con dígitos de control correctos.
+  async function processPhoto(canvases, full) {
+    const texts = [];
+    for (const c of canvases) {
+      const text = await ocr.readMrzFrom(c);
+      texts.push(text);
+      const ok = ocr.findMrz(text, true);
+      if (ok) { await finish(ok, full); return true; }
+    }
+    for (const text of texts) {
+      const found = ocr.findMrz(text, false);
+      if (found) { await finish(found, full); return true; }
+    }
+    return false;
+  }
+
+  document.getElementById('foto').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    stopCam();
+    setSt('Leyendo foto…');
+    const img = await createImageBitmap(file);
+    const full = ocr.toCanvas(img, 0, 0, img.width, img.height, 1800);
+    // Prueba la mitad inferior (donde suele estar la MRZ) y luego la imagen entera.
+    const bottom = ocr.toCanvas(img, 0, Math.round(img.height * 0.45), img.width, Math.round(img.height * 0.55), 1800);
+    if (await processPhoto([bottom, full], full)) return;
+    if (img.close) img.close();
+    done = false;
+    setSt('No se encuentra la MRZ');
+    if (confirm('No he podido leer la zona MRZ. ¿Rellenar a mano?')) go('#/ficha/nueva');
+  });
+
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
+    });
+    video.srcObject = camStream;
+    await video.play();
+  } catch (e) {
+    setSt('Sin acceso a la cámara: usa «Hacer foto»');
+    return;
+  }
+  setSt('Preparando lector…');
+  await ocr.mrzWorker();
+  setSt('Buscando MRZ…');
+  let tries = 0;
+  while (!done && camStream && location.hash === myHash) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (vw && vh) {
+      // El recuadro guía ocupa el 28%-68% del alto visible.
+      const box = video.getBoundingClientRect();
+      const scale = Math.max(box.width / vw, box.height / vh);
+      const offX = (vw * scale - box.width) / 2, offY = (vh * scale - box.height) / 2;
+      const gx = box.width * 0.06, gw = box.width * 0.88;
+      const gy = box.height * 0.22, gh = box.height * 0.54; // todo el recuadro, con margen
+      const sx = (gx + offX) / scale, sy = (gy + offY) / scale, sw = gw / scale, sh = gh / scale;
+      const c = ocr.toCanvas(video, sx, sy, sw, sh, 1400);
+      tries++;
+      try {
+        const ok = await processCanvas(c, true, () => ocr.toCanvas(video, 0, 0, vw, vh, 1800));
+        if (ok) break;
+      } catch (e) { /* sigue intentando */ }
+      if (tries === 12) setSt('Acerca o aleja un poco el documento');
+      if (tries === 30) setSt('¿No lee? Usa «Hacer foto»');
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
+async function crearFiliacion(datos = {}) {
+  const act = await servicioActivo();
+  const f = {
+    id: uid(), creado: Date.now(), actualizado: Date.now(), agente: cfg.placa,
+    servicioId: act ? act.id : null,
+    origen: 'manual', nombre: '', tipoDoc: 'DNI', numDoc: '', nacionalidad: '', paisEmisor: '',
+    fechaNac: '', sexo: '', caducidad: '', domicilio: '', telefono: '', condicion: 'Identificado', observaciones: '',
+    gps: null,
+    ...datos,
+  };
+  await db.put('filiaciones', f);
+  gps().then(async (p) => { if (p) { const cur = await db.get('filiaciones', f.id); if (cur && !cur.gps) { cur.gps = p; await db.put('filiaciones', cur); } } });
+  return f;
+}
+
+// ----- Ficha (escaneada o a mano). Se guarda sola. -----
+async function vFicha(id) {
+  setTabs('personas', false);
+  let f = id === 'nueva' ? null : await db.get('filiaciones', id);
+  if (id !== 'nueva' && !f) { $app.innerHTML = '<div class="empty">Ficha no encontrada</div>'; return; }
+  const act = await servicioActivo();
+  const todos = await servicios();
+  const base = f || { nombre: '', tipoDoc: 'DNI', numDoc: '', nacionalidad: '', fechaNac: '', domicilio: '', telefono: '', condicion: 'Identificado', observaciones: '', servicioId: act ? act.id : null };
+  const scanned = base.origen === 'mrz';
+  const low = scanned && base.confianza === 'baja';
+  const inp = (k, label, extra = '') => `
+    <div class="field ${low && ['nombre', 'numDoc', 'fechaNac'].includes(k) ? 'lowconf' : ''}" data-f="${k}">
+      <div class="lblrow"><label for="f_${k}">${label}</label><span class="flag" id="fl_${k}"></span></div>
+      <input id="f_${k}" data-k="${k}" value="${esc(base[k])}" ${extra}>
+    </div>`;
+  const servOpts = todos.slice(0, 25).map((s) => `<option value="${s.id}" ${s.id === base.servicioId ? 'selected' : ''}>${hora(s.creado)} ${fechaCorta(s.creado).slice(0, 5)} · ${esc(s.tipo || 'Servicio')} · ${esc(s.direccion || '')}</option>`).join('');
+  $app.innerHTML = `
+    <div class="row between">
+      <a class="back" href="${base.servicioId ? '#/servicio/' + base.servicioId : '#/'}">‹ Volver</a>
+      <span class="pill ${f ? 'ok' : 'blue'}" id="saved">${f ? '<span class="dot"></span>Guardado · ' + hora(f.actualizado) : 'Se guarda al escribir'}</span>
+    </div>
+    <div class="col" style="gap:2px"><h1 style="font-size:22px">${scanned ? 'Confirmar filiación' : 'Filiación a mano'}</h1>
+      <span class="muted">${scanned ? (low ? 'Leído de la MRZ con dudas: revisa lo marcado' : 'Leído de la MRZ. Revisa y completa lo que falte.') : 'Se guarda sola desde el primer dato.'}</span></div>
+    ${inp('nombre', 'Nombre y apellidos', 'autocomplete="off" autocapitalize="characters"')}
+    <div class="grid2" style="grid-template-columns:2fr 3fr">
+      <div class="field"><label for="f_tipoDoc">Documento</label>
+        <select id="f_tipoDoc" data-k="tipoDoc">${['DNI', 'NIE/TIE', 'Pasaporte', 'Documento de identidad', 'Permiso de conducir', 'Otro', 'Sin documento'].map((x) => `<option ${x === base.tipoDoc ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      ${inp('numDoc', 'Número', 'autocomplete="off" autocapitalize="characters"')}
+    </div>
+    <div class="grid2">${inp('nacionalidad', 'Nacionalidad', 'autocomplete="off"')}${inp('fechaNac', 'Nacimiento', 'inputmode="numeric" placeholder="dd/mm/aaaa" autocomplete="off"')}</div>
+    ${scanned ? `<div class="muted small">${[base.paisEmisor && 'Emisor: ' + esc(base.paisEmisor), base.sexo && 'Sexo: ' + base.sexo, base.caducidad && 'Caduca: ' + base.caducidad].filter(Boolean).join(' · ')}</div>` : ''}
+    <div class="field" data-f="domicilio">
+      <div class="lblrow"><label for="f_domicilio">Domicilio${base.domicilioOCR ? ' · ¿es correcto?' : ''}</label><span class="flag" id="fl_domicilio"></span></div>
+      <input id="f_domicilio" data-k="domicilio" value="${esc(base.domicilio)}" placeholder="Calle, número, piso, ciudad" autocomplete="off">
+      <div class="chips">
+        ${base.domicilioOCR ? '<button class="chip" data-confirm="domicilio">Sí, correcto</button>' : ''}
+        <button class="chip" data-estado="domicilio" data-v="No facilitado">No facilitado</button>
+        <button class="chip" data-estado="domicilio" data-v="No consta">No consta</button>
+      </div>
+    </div>
+    <div class="field" data-f="telefono">
+      <div class="lblrow"><label for="f_telefono">Teléfono</label><span class="flag" id="fl_telefono"></span></div>
+      <input id="f_telefono" data-k="telefono" type="tel" inputmode="tel" value="${esc(base.telefono)}" placeholder="Añadir teléfono" autocomplete="off">
+      <div class="chips">
+        <button class="chip" data-estado="telefono" data-v="No facilitado">No facilitado</button>
+        <button class="chip" data-estado="telefono" data-v="No aplicable">No aplicable</button>
+      </div>
+    </div>
+    <div class="field"><span class="lbl">Condición</span>
+      <div class="chips" id="cond">${cfg.condiciones.map((c) => `<button class="chip ${c === base.condicion ? 'on' : ''}" data-cond="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>
+    <div class="field"><label for="f_observaciones">Observaciones (puedes dictar)</label>
+      <textarea id="f_observaciones" data-k="observaciones">${esc(base.observaciones)}</textarea></div>
+    <div class="field"><label for="f_servicioId">Servicio</label>
+      <select id="f_servicioId" data-k="servicioId"><option value="">Sin servicio (pendiente)</option>${servOpts}</select></div>
+    <div class="sticky-bottom">
+      <div class="alert" id="falta" hidden>${ICON.warn}<span></span></div>
+      <div class="grid2">
+        <button class="btn lg" id="copiar">Copiar</button>
+        <a class="btn lg primary" href="#/scan">Siguiente persona</a>
+      </div>
+    </div>
+    ${f ? '<button class="btn danger" id="borrar">Eliminar esta ficha</button>' : ''}`;
+
+  let timer = null;
+  const savedEl = document.getElementById('saved');
+  const state = { ...base };
+
+  function refreshFlags() {
+    for (const k of ['nombre', 'numDoc', 'domicilio', 'telefono']) {
+      const el = document.getElementById('fl_' + k);
+      const box = document.querySelector(`[data-f="${k}"]`);
+      if (!el) continue;
+      const val = (state[k] || '').trim();
+      const est = state[k + 'Estado'];
+      el.className = 'flag';
+      if (val) { el.textContent = k === 'domicilio' && state.domicilioOCR && !state.domicilioConfirmado ? 'Revisar' : ''; el.classList.add('warn'); }
+      else if (est) { el.textContent = est; el.classList.add('info'); }
+      else { el.textContent = 'Falta'; el.classList.add('warn'); }
+      if (box) box.classList.toggle('missing', !val && !est);
+    }
+    document.querySelectorAll('[data-estado]').forEach((b) => b.classList.toggle('on', state[b.dataset.estado + 'Estado'] === b.dataset.v));
+    const conf = document.querySelector('[data-confirm]');
+    if (conf) conf.classList.toggle('on', !!state.domicilioConfirmado);
+    const fal = faltan(state);
+    const al = document.getElementById('falta');
+    al.hidden = !fal.length;
+    al.querySelector('span').textContent = `Falta${fal.length > 1 ? 'n' : ''} ${fal.length} dato${fal.length > 1 ? 's' : ''}: ${fal.join(', ')}`;
+  }
+
+  async function save() {
+    const now = Date.now();
+    if (!f) {
+      f = await crearFiliacion({ ...state, origen: 'manual' });
+      history.replaceState(null, '', `#/ficha/${f.id}`);
+    } else {
+      f = { ...f, ...state, actualizado: now };
+      await db.put('filiaciones', f);
+    }
+    savedEl.className = 'pill ok';
+    savedEl.innerHTML = `<span class="dot"></span>Guardado · ${hora(now)}`;
+  }
+  const saveSoon = () => { clearTimeout(timer); savedEl.textContent = 'Guardando…'; timer = setTimeout(save, 350); };
+
+  $app.querySelectorAll('[data-k]').forEach((el) => {
+    const ev = el.tagName === 'SELECT' ? 'change' : 'input';
+    el.addEventListener(ev, () => {
+      const k = el.dataset.k;
+      state[k] = el.value;
+      if (k === 'domicilio' || k === 'telefono') { if (el.value.trim()) state[k + 'Estado'] = ''; }
+      if (k === 'domicilio') state.domicilioConfirmado = true;
+      refreshFlags();
+      saveSoon();
+    });
+  });
+  $app.querySelectorAll('[data-estado]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.estado;
+    state[k + 'Estado'] = state[k + 'Estado'] === b.dataset.v ? '' : b.dataset.v;
+    if (state[k + 'Estado']) { state[k] = ''; document.getElementById('f_' + k).value = ''; }
+    refreshFlags(); saveSoon();
+  }));
+  const conf = $app.querySelector('[data-confirm]');
+  if (conf) conf.addEventListener('click', () => { state.domicilioConfirmado = true; refreshFlags(); saveSoon(); });
+  $app.querySelectorAll('[data-cond]').forEach((b) => b.addEventListener('click', () => {
+    state.condicion = b.dataset.cond;
+    $app.querySelectorAll('[data-cond]').forEach((x) => x.classList.toggle('on', x === b));
+    saveSoon();
+  }));
+  document.getElementById('copiar').onclick = () => copy(fichaTexto(state));
+  const del = document.getElementById('borrar');
+  if (del) del.onclick = async () => {
+    if (!confirm('¿Eliminar esta ficha? No se puede deshacer.')) return;
+    await db.del('filiaciones', f.id);
+    toast('Ficha eliminada');
+    go(f.servicioId ? `#/servicio/${f.servicioId}` : '#/personas');
+  };
+  refreshFlags();
+  if (!f) document.getElementById('f_nombre').focus();
+}
+
+// ----- Servicio -----
+async function vServicio(id) {
+  setTabs('servicios');
+  const s = await db.get('servicios', id);
+  if (!s) { $app.innerHTML = '<div class="empty">Servicio no encontrado</div>'; return; }
+  const fs = (await filiaciones()).filter((f) => f.servicioId === id).sort((a, b) => a.creado - b.creado);
+  const codigos = cfg.codigos.includes(s.codigo) || !s.codigo ? cfg.codigos : [s.codigo, ...cfg.codigos];
+  $app.innerHTML = `
+    <div class="row between"><a class="back" href="#/servicios">‹ Servicios</a>
+      <span class="pill ${s.cerrado ? 'blue' : 'ok'}">${s.cerrado ? 'Cerrado' : '<span class="dot"></span>Abierto'}</span></div>
+    <div class="row" style="align-items:flex-start">
+      <div class="col" style="gap:4px;flex:1;min-width:0">
+        <input id="s_tipo" value="${esc(s.tipo)}" placeholder="Tipo de servicio" list="tiposList" style="font-size:20px;font-weight:800;min-height:44px;background:transparent;border-color:transparent;padding:0">
+        <datalist id="tiposList">${cfg.tipos.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+        <input id="s_direccion" value="${esc(s.direccion)}" placeholder="Calle y número" style="min-height:40px;font-size:15px">
+        <span class="muted small">${fechaCorta(s.creado)} · ${hora(s.creado)}${s.agente ? ' · creado por ' + esc(s.agente) : ''}${s.gps ? ' · GPS ±' + s.gps.acc + ' m' : ''}</span>
+      </div>
+      <a class="mapbtn" id="irBtn" href="${esc(mapsUrl(s))}" target="_blank" rel="noopener" aria-label="Navegar a la dirección">${ICON.go}IR</a>
+    </div>
+    <h2>Filiaciones (${fs.length})</h2>
+    <div class="list">
+      ${fs.map((f) => `<a class="item" href="#/ficha/${f.id}"><span class="t">${hora(f.creado)}</span>
+        <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.condicion || '')} · ${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')}</span></span>
+        ${faltan(f).length ? '<span class="code warn">Falta</span>' : ''}</a>`).join('')}
+      <div class="grid2"><a class="btn ghost" href="#/scan">+ Escanear</a><a class="btn ghost" href="#/ficha/nueva">+ A mano</a></div>
+    </div>
+    <h2>Anotaciones</h2>
+    <div class="card" style="gap:6px">
+      ${(s.notas || []).map((n, i) => `<div class="row between" style="align-items:flex-start"><span style="font-size:14px;line-height:1.4"><span class="muted">${hora(n.t)}${n.agente ? ' · ' + esc(n.agente) : ''}</span> ${esc(n.texto)}</span><button class="back" data-delnota="${i}" aria-label="Borrar anotación" style="padding:0 4px;color:var(--muted)">✕</button></div>`).join('') || '<span class="muted">Sin anotaciones</span>'}
+      <div class="row"><input id="nota" placeholder="Añadir anotación (puedes dictar)"><button class="btn" id="addNota">Añadir</button></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="s_inc">Nº incidencia</label><input id="s_inc" value="${esc(s.incidencia)}" inputmode="numeric"></div>
+      <div class="field"><label>&nbsp;</label><span class="muted" style="min-height:46px;display:flex;align-items:center">${fs.length} personas</span></div>
+    </div>
+    <div class="field"><label for="s_codigo">Código de resolución</label>
+      <select id="s_codigo"><option value="">— Elegir código —</option>${codigos.map((c) => `<option ${c === s.codigo ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+    <div class="field"><label for="s_res">Detalle de la resolución</label><input id="s_res" value="${esc(s.resolucion)}" placeholder="Ej.: se requiere a los moradores, cesan las molestias"></div>
+    <div class="sticky-bottom"><div class="grid2">
+      <button class="btn lg" id="copiarS">Copiar servicio</button>
+      <button class="btn lg ${s.cerrado ? '' : 'primary'}" id="cerrar">${s.cerrado ? 'Reabrir' : 'Cerrar servicio'}</button>
+    </div></div>
+    <button class="btn danger" id="borrarS">Eliminar servicio</button>`;
+
+  let timer;
+  const cur = { ...s };
+  const save = async () => { await db.put('servicios', cur); };
+  const bind = (elId, key, ev = 'input') => document.getElementById(elId).addEventListener(ev, (e) => {
+    cur[key] = e.target.value;
+    if (key === 'direccion') document.getElementById('irBtn').href = mapsUrl(cur);
+    clearTimeout(timer); timer = setTimeout(save, 300);
+  });
+  bind('s_tipo', 'tipo'); bind('s_direccion', 'direccion'); bind('s_inc', 'incidencia'); bind('s_res', 'resolucion');
+  bind('s_codigo', 'codigo', 'change');
+  document.getElementById('addNota').onclick = async () => {
+    const el = document.getElementById('nota');
+    if (!el.value.trim()) return;
+    cur.notas = [...(cur.notas || []), { t: Date.now(), texto: el.value.trim(), agente: cfg.placa }];
+    await save(); vServicio(id);
+  };
+  $app.querySelectorAll('[data-delnota]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('¿Borrar esta anotación?')) return;
+    cur.notas = cur.notas.filter((_, i) => i !== +b.dataset.delnota);
+    await save(); vServicio(id);
+  }));
+  document.getElementById('copiarS').onclick = async () => copy(await servicioTexto(cur));
+  document.getElementById('cerrar').onclick = async () => {
+    if (!cur.cerrado && !cur.codigo && !confirm('No has elegido código de resolución. ¿Cerrar igualmente?')) return;
+    cur.cerrado = !cur.cerrado; cur.cerradoEn = Date.now();
+    await save();
+    toast(cur.cerrado ? 'Servicio cerrado' : 'Servicio reabierto');
+    vServicio(id);
+  };
+  document.getElementById('borrarS').onclick = async () => {
+    if (!confirm(`¿Eliminar el servicio? Sus ${fs.length} filiaciones quedarán sin servicio (no se borran).`)) return;
+    for (const f of fs) { f.servicioId = null; await db.put('filiaciones', f); }
+    await db.del('servicios', id);
+    go('#/servicios');
+  };
+}
+
+// ----- Listados -----
+async function vServicios() {
+  setTabs('servicios');
+  const ss = await servicios();
+  const fs = await filiaciones();
+  const count = (id) => fs.filter((f) => f.servicioId === id).length;
+  let lastDay = '';
+  $app.innerHTML = `<div class="row between"><h1>Servicios</h1><a class="btn orange" href="#/nuevo">+ Nuevo</a></div>
+    <div class="list">${ss.map((s) => {
+      const day = fechaCorta(s.creado);
+      const head = day !== lastDay ? `<h2>${day}</h2>` : '';
+      lastDay = day;
+      return `${head}<a class="item" href="#/servicio/${s.id}"><span class="t">${hora(s.creado)}</span>
+        <span class="main"><b>${esc(s.tipo || 'Servicio')}</b><span class="muted small">${esc(s.direccion || 'Sin dirección')} · ${count(s.id)} pers.</span></span>
+        <span class="code ${s.codigo ? '' : 'warn'}">${s.codigo ? esc(codeOf(s.codigo)) : (s.cerrado ? 'Sin código' : 'Abierto')}</span></a>`;
+    }).join('') || '<div class="empty">Todavía no hay servicios</div>'}</div>`;
+}
+
+async function vPersonas() {
+  setTabs('personas');
+  const fs = await filiaciones();
+  const ss = await servicios();
+  const sName = (id) => { const s = ss.find((x) => x.id === id); return s ? `${s.tipo || 'Servicio'} ${hora(s.creado)}` : 'Sin servicio'; };
+  $app.innerHTML = `<h1>Personas</h1>
+    <input id="q" type="search" placeholder="Buscar por nombre o documento" autocomplete="off">
+    <div class="list" id="res"></div>`;
+  const render = (q) => {
+    const qq = q.trim().toLowerCase();
+    const list = fs.filter((f) => !qq || (f.nombre || '').toLowerCase().includes(qq) || (f.numDoc || '').toLowerCase().includes(qq));
+    document.getElementById('res').innerHTML = list.slice(0, 200).map((f) => `
+      <a class="item" href="#/ficha/${f.id}"><span class="t">${fechaCorta(f.creado).slice(0, 5)}<br>${hora(f.creado)}</span>
+      <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')} · ${esc(f.condicion || '')} · ${esc(sName(f.servicioId))}</span></span>
+      ${faltan(f).length ? '<span class="code warn">Falta</span>' : ''}</a>`).join('') || '<div class="empty">Sin resultados</div>';
+  };
+  document.getElementById('q').addEventListener('input', (e) => render(e.target.value));
+  render('');
+}
+
+// ----- Hoja de fin de turno -----
+async function vFin() {
+  setTabs('home', true);
+  const horas = +(sessionStorage.getItem('finHoras') || 12);
+  const ss = (await servicios()).filter((s) => Date.now() - s.creado < horas * 3600e3).sort((a, b) => a.creado - b.creado);
+  const fs = await filiaciones();
+  const n = (id) => fs.filter((f) => f.servicioId === id).length;
+  const texto = ss.map((s) => `${hora(s.creado)} · ${s.direccion || 'Sin dirección'} · ${s.tipo || 'Servicio'} · ${codeOf(s.codigo) || 'SIN CÓDIGO'}${s.resolucion ? ' — ' + s.resolucion : ''}`).join('\n');
+  $app.innerHTML = `
+    <div class="row between"><a class="back" href="#/">‹ Inicio</a>
+      <select id="horas" style="width:auto;min-height:38px;font-size:13px">${[8, 10, 12, 24].map((h) => `<option value="${h}" ${h === horas ? 'selected' : ''}>Últimas ${h} h</option>`).join('')}</select></div>
+    <div class="col" style="gap:2px"><h1>Hoja de fin de turno</h1>
+      <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) + ' · ' : ''}${ss.length} servicios · ${ss.reduce((a, s) => a + n(s.id), 0)} filiaciones</span></div>
+    <div class="list">${ss.map((s) => `
+      <a class="card link ${s.codigo ? '' : 'warn'}" href="#/servicio/${s.id}" style="gap:3px;padding:10px 14px">
+        <div class="row between"><b style="font-size:15px">${hora(s.creado)} · ${esc(s.tipo || 'Servicio')}</b><span class="code ${s.codigo ? '' : 'warn'}">${s.codigo ? esc(codeOf(s.codigo)) : 'Falta'}</span></div>
+        <span class="soft" style="font-size:13px">${esc(s.direccion || 'Sin dirección')}</span>
+        <span class="small" style="color:${s.codigo ? 'var(--muted)' : 'var(--warn)'}">${s.codigo ? esc(s.resolucion || s.codigo) : 'Falta el código de resolución · tocar para elegir'}</span>
+      </a>`).join('') || '<div class="empty">No hay servicios en este periodo</div>'}</div>
+    <div class="sticky-bottom">
+      <button class="btn lg primary" id="copiarHoja">COPIAR HOJA COMPLETA</button>
+      <button class="btn" id="copiarFil">Copiar filiaciones del turno</button>
+    </div>`;
+  document.getElementById('horas').onchange = (e) => { sessionStorage.setItem('finHoras', e.target.value); vFin(); };
+  document.getElementById('copiarHoja').onclick = () => copy(texto || 'Sin servicios');
+  document.getElementById('copiarFil').onclick = async () => {
+    const parts = [];
+    for (const s of ss) parts.push(await servicioTexto(s));
+    copy(parts.join('\n\n————————\n\n') || 'Sin servicios');
+  };
+}
+
+// ----- Ajustes -----
+async function vAjustes() {
+  setTabs('ajustes');
+  const nF = (await db.all('filiaciones')).length, nS = (await db.all('servicios')).length;
+  $app.innerHTML = `<h1>Ajustes</h1>
+    <div class="grid2">
+      <div class="field"><label for="a_placa">Tu nº de placa</label><input id="a_placa" value="${esc(cfg.placa)}" inputmode="numeric"></div>
+      <div class="field"><label for="a_comp">Compañero (placa)</label><input id="a_comp" value="${esc(cfg.companero)}" inputmode="numeric"></div>
+    </div>
+    <div class="field"><label for="a_mapas">Navegar con</label>
+      <select id="a_mapas"><option value="apple" ${cfg.mapas === 'apple' ? 'selected' : ''}>Apple Maps</option><option value="google" ${cfg.mapas === 'google' ? 'selected' : ''}>Google Maps</option></select></div>
+    <div class="field"><label for="a_horas">Un servicio se considera abierto durante (horas)</label><input id="a_horas" type="number" min="1" max="24" value="${cfg.horasServicioActivo}"></div>
+    <div class="field"><label for="a_codigos">Códigos de resolución (uno por línea)</label><textarea id="a_codigos" rows="8">${esc(cfg.codigos.join('\n'))}</textarea></div>
+    <div class="field"><label for="a_tipos">Tipos de servicio (uno por línea)</label><textarea id="a_tipos" rows="8">${esc(cfg.tipos.join('\n'))}</textarea></div>
+    <div class="field"><label for="a_cond">Condiciones de la persona (una por línea)</label><textarea id="a_cond" rows="6">${esc(cfg.condiciones.join('\n'))}</textarea></div>
+    <button class="btn primary lg" id="guardarA">Guardar ajustes</button>
+    <h2>Datos en este iPhone</h2>
+    <div class="card"><span class="soft">${nS} servicios · ${nF} filiaciones. Solo están en este teléfono.</span>
+      <div class="grid2"><button class="btn" id="exp">Copia de seguridad</button><label class="btn" style="text-transform:none;letter-spacing:0;font-size:15px;color:var(--text)">Restaurar<input type="file" id="imp" accept="application/json" hidden></label></div>
+      <button class="btn danger" id="borrarViejo">Borrar datos de más de 30 días</button>
+      <button class="btn danger" id="borrarTodo">Borrar todos los datos</button>
+    </div>
+    <span class="muted small" style="text-align:center">PalmaPOL v${VERSION} · funciona sin conexión</span>`;
+  const lines = (id) => document.getElementById(id).value.split('\n').map((x) => x.trim()).filter(Boolean);
+  document.getElementById('guardarA').onclick = async () => {
+    cfg.placa = document.getElementById('a_placa').value.trim();
+    cfg.companero = document.getElementById('a_comp').value.trim();
+    cfg.mapas = document.getElementById('a_mapas').value;
+    cfg.horasServicioActivo = Math.max(1, +document.getElementById('a_horas').value || 4);
+    cfg.codigos = lines('a_codigos'); cfg.tipos = lines('a_tipos'); cfg.condiciones = lines('a_cond');
+    await saveCfg(); toast('Ajustes guardados');
+  };
+  document.getElementById('exp').onclick = async () => {
+    const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const file = new File([blob], `palmapol-copia-${fechaCorta(Date.now()).replace(/\//g, '-')}.json`, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { /* cancelado */ } }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+  };
+  document.getElementById('imp').onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (data.app !== 'PalmaPOL') throw new Error('archivo');
+      if (!confirm(`¿Añadir ${data.servicios.length} servicios y ${data.filiaciones.length} filiaciones de la copia?`)) return;
+      for (const s of data.servicios) await db.put('servicios', s);
+      for (const f of data.filiaciones) await db.put('filiaciones', f);
+      toast('Copia restaurada'); vAjustes();
+    } catch (err) { alert('Ese archivo no es una copia de PalmaPOL'); }
+  };
+  document.getElementById('borrarViejo').onclick = async () => {
+    const lim = Date.now() - 30 * 86400e3;
+    const fs = (await db.all('filiaciones')).filter((f) => f.creado < lim);
+    const ss = (await db.all('servicios')).filter((s) => s.creado < lim);
+    if (!fs.length && !ss.length) { toast('No hay datos de más de 30 días'); return; }
+    if (!confirm(`Se borrarán para siempre ${ss.length} servicios y ${fs.length} filiaciones de hace más de 30 días. ¿Seguir?`)) return;
+    for (const f of fs) await db.del('filiaciones', f.id);
+    for (const s of ss) await db.del('servicios', s.id);
+    toast('Datos antiguos borrados'); vAjustes();
+  };
+  document.getElementById('borrarTodo').onclick = async () => {
+    if (!confirm('Se borrarán TODOS los servicios y filiaciones de este iPhone. No se puede deshacer. ¿Seguir?')) return;
+    await db.clear('filiaciones'); await db.clear('servicios');
+    toast('Todo borrado'); vAjustes();
+  };
+}
+
+// ---------- Router ----------
+async function route() {
+  if (!location.hash.startsWith('#/scan')) stopCam();
+  const h = location.hash.replace(/^#\/?/, '');
+  const [view, arg] = h.split('/');
+  window.scrollTo(0, 0);
+  try {
+    switch (view) {
+      case '': case undefined: return await vHome();
+      case 'nuevo': return await vNuevo();
+      case 'scan': return await vScan();
+      case 'ficha': return await vFicha(arg);
+      case 'servicio': return await vServicio(arg);
+      case 'servicios': return await vServicios();
+      case 'personas': return await vPersonas();
+      case 'fin': return await vFin();
+      case 'ajustes': return await vAjustes();
+      default: return await vHome();
+    }
+  } catch (e) {
+    console.error(e);
+    $app.innerHTML = `<div class="empty">Ha habido un error: ${esc(e.message)}<br><br><a class="btn" href="#/">Volver al inicio</a></div>`;
+  }
+}
+
+window.addEventListener('hashchange', route);
+(async () => {
+  await loadCfg();
+  persist();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  route();
+})();
