@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -101,10 +101,11 @@ function gps() {
   });
 }
 
-// Abre el navegador de mapas de forma fiable dentro de la app instalada.
-function abrirMaps(url) {
+// Abre la app de Mapas directamente (esquema de URL): en iPhone lanza Apple Maps / Google Maps.
+function abrirMaps(s) {
+  // Enlace con esquema de app (maps:// o comgooglemaps://): abre Mapas sin cambiar la página.
   const a = document.createElement('a');
-  a.href = url; a.target = '_blank'; a.rel = 'noopener';
+  a.href = mapsUrl(s);
   document.body.appendChild(a); a.click(); a.remove();
 }
 
@@ -134,9 +135,10 @@ function mapsUrl(s) {
   const dest = (s.destLat && s.destLon) ? `${s.destLat},${s.destLon}`
     : s.direccion ? `${s.direccion}, ${cfg.ciudad}` : (s.gps ? `${s.gps.lat},${s.gps.lng}` : cfg.ciudad);
   const q = encodeURIComponent(dest);
+  // Esquemas que abren la app nativa directamente (no una pestaña del navegador).
   return cfg.mapas === 'google'
-    ? `https://www.google.com/maps/dir/?api=1&destination=${q}&travelmode=driving`
-    : `https://maps.apple.com/?daddr=${q}&dirflg=d`;
+    ? `comgooglemaps://?daddr=${q}&directionsmode=driving`
+    : `maps://?daddr=${q}&dirflg=d`;
 }
 
 const go = (hash) => { location.hash = hash; };
@@ -246,7 +248,7 @@ async function vHome() {
           <span class="soft" style="font-size:14px">${esc(act.direccion || 'Sin dirección')}</span>
         </a>
         <div class="row"><span class="pill blue">${nFil} filiaciones</span>
-          <a class="pill" style="margin-left:auto;background:var(--orange);color:var(--on-orange);padding:8px 14px;font-size:13px;font-weight:800" href="${esc(mapsUrl(act))}" target="_blank" rel="noopener">IR ›</a></div>
+          <a class="pill" style="margin-left:auto;background:var(--orange);color:var(--on-orange);padding:8px 14px;font-size:13px;font-weight:800" href="${esc(mapsUrl(act))}">IR ›</a></div>
       </div>` : '<div class="empty">No hay ningún servicio abierto</div>'}
     <a class="card link" href="#/fin" style="flex-direction:row;align-items:center;justify-content:space-between">
       <span class="row" style="font-weight:700">${ICON.doc.replace('<svg', '<svg width="22" height="22" fill="none" stroke="#93B4F8" stroke-width="1.8"')} Hoja de fin de turno</span>
@@ -449,9 +451,9 @@ async function vNuevo() {
       // Avisa ANTES de lanzar el navegador si la calle no está en Palma (suele ser un error de escritura).
       if (geo.estado === 'fuera' || geo.estado === 'no_encontrada') {
         const ok = confirm('No encuentro esa dirección en Palma. Puede estar mal escrita (p. ej. en castellano en vez de catalán). ¿Abrir el navegador igualmente?');
-        if (ok) abrirMaps(mapsUrl(s));
+        if (ok) abrirMaps(s);
       } else {
-        abrirMaps(mapsUrl(s)); // directo, dentro del mismo toque
+        abrirMaps(s); // directo, dentro del mismo toque
       }
     }
     await db.put('servicios', s);
@@ -869,7 +871,7 @@ async function vServicio(id) {
         <input id="s_direccion" value="${esc(s.direccion)}" placeholder="Calle y número" style="min-height:40px;font-size:15px">
         <span class="muted small">${fechaCorta(s.creado)} · ${hora(s.creado)}${s.agente ? ' · creado por ' + esc(s.agente) : ''}${s.gps ? ' · GPS ±' + s.gps.acc + ' m' : ''}</span>
       </div>
-      <a class="mapbtn" id="irBtn" href="${esc(mapsUrl(s))}" target="_blank" rel="noopener" aria-label="Navegar a la dirección">${ICON.go}IR</a>
+      <a class="mapbtn" id="irBtn" href="${esc(mapsUrl(s))}" aria-label="Navegar a la dirección">${ICON.go}IR</a>
     </div>
     <h2>Filiaciones (${fs.length})</h2>
     <div class="list">
