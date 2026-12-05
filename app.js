@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -191,7 +191,7 @@ async function vHome() {
   const nFil = act ? (await filiaciones()).filter((f) => f.servicioId === act.id).length : 0;
   $app.innerHTML = `
     <div class="row between">
-      <div class="col" style="gap:2px"><span class="brand">Palma<em>POL</em></span>
+      <div class="col" style="gap:2px">${cfg.headerImg ? `<img src="${cfg.headerImg}" alt="PalmaPOL" style="height:42px;width:auto;border-radius:8px">` : '<span class="brand">Palma<em>POL</em></span>'}
       <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) : '<a href="#/ajustes" style="color:var(--warn)">Pon tu nº de placa en Ajustes</a>'}</span></div>
       <span class="pill ${sync.isStarted() ? 'ok' : 'blue'}">${sync.isStarted() ? '<span class="dot"></span>Equipo conectado' : (cfg.equipo ? 'Conectando…' : 'Datos solo en este iPhone')}</span>
     </div>
@@ -410,13 +410,14 @@ async function vScan() {
       <div class="guide"><div class="mrz"></div></div><div class="status" id="st">Iniciando cámara…</div></div>
     <span class="hint">Encaja el documento en el recuadro, con las líneas &lt;&lt;&lt; abajo. Se lee solo. La imagen no se guarda.</span>
     <div class="sticky-bottom"><div class="grid2">
-      <a class="btn lg" href="#/ficha/nueva">Escribir a mano</a>
-      <label class="btn lg primary" style="text-transform:none;letter-spacing:0;font-size:16px;color:#fff">Hacer foto<input id="foto" type="file" accept="image/*" capture="environment" hidden></label>
-    </div></div>`;
+      <a class="btn lg" href="#/ficha/nueva">A mano</a>
+      <button class="btn lg primary" id="capturar">Capturar ahora</button>
+    </div><input id="foto" type="file" accept="image/*" hidden></div>`;
   const video = document.getElementById('v');
   const st = document.getElementById('st');
   const setSt = (t) => { if (st) st.textContent = t; };
   let done = false;
+  let paused = false;
   const myHash = location.hash;
 
   async function finish(found, source) {
@@ -464,43 +465,50 @@ async function vScan() {
     return false;
   }
 
-  document.getElementById('foto').addEventListener('change', async (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    stopCam();
-    setSt('Leyendo foto…');
-    const img = await createImageBitmap(file);
-    const W = img.width, H = img.height;
-    const full = ocr.toCanvas(img, 0, 0, W, H, 1800, 1400);
-    // La MRZ suele estar abajo: prueba franjas inferiores, luego centro y la imagen entera.
-    const strip = (y0, y1) => ocr.toCanvas(img, 0, Math.round(H * y0), W, Math.round(H * (y1 - y0)), 1800, 1400);
-    const zonas = [strip(0.5, 1), strip(0.65, 1), strip(0.3, 0.8), full];
-    if (await processPhoto(zonas, full)) return;
-    // Sin MRZ (p. ej. anverso del DNI): lectura de texto libre.
+  // Procesa una imagen (del vídeo o de un archivo): MRZ en varias zonas y, si no, lectura de texto.
+  async function procesarImagen(src, W, H) {
+    const full = ocr.toCanvas(src, 0, 0, W, H, 1800, 1400);
+    const strip = (y0, y1) => ocr.toCanvas(src, 0, Math.round(H * y0), W, Math.round(H * (y1 - y0)), 1800, 1400);
+    if (await processPhoto([strip(0.5, 1), strip(0.65, 1), strip(0.3, 0.8), full], full)) return true;
     setSt('Sin MRZ · leyendo texto…');
     try {
       const datos = ocr.parseFront(await ocr.readTextFrom(full));
-      if (ocr.hayDatos(datos)) {
-        done = true;
-        const f = await crearFiliacion(datos);
-        go(`#/ficha/${f.id}`);
-        return;
-      }
+      if (ocr.hayDatos(datos)) { done = true; stopCam(); const f = await crearFiliacion(datos); go(`#/ficha/${f.id}`); return true; }
     } catch (err) { /* sigue */ }
+    return false;
+  }
+
+  // Botón «Capturar ahora»: hace la foto del propio vídeo, sin abrir la app de Fotos.
+  document.getElementById('capturar').onclick = async () => {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) { document.getElementById('foto').click(); return; } // sin cámara: elegir archivo
+    paused = true; setSt('Capturando…');
+    const ok = await procesarImagen(video, vw, vh);
+    if (!ok) { setSt('No lo he leído · acércalo, con buena luz'); paused = false; }
+  };
+
+  // Alternativa si no hay cámara: elegir una imagen.
+  document.getElementById('foto').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    stopCam(); setSt('Leyendo foto…');
+    const img = await createImageBitmap(file);
+    const ok = await procesarImagen(img, img.width, img.height);
     if (img.close) img.close();
-    done = false;
-    setSt('No he podido leer el documento');
-    if (confirm('No he podido leer el documento. Prueba con el reverso (las líneas <<<), más luz y sin reflejos. ¿Rellenar a mano?')) go('#/ficha/nueva');
+    if (!ok) { done = false; setSt('No he podido leer el documento'); if (confirm('No he podido leer el documento. Prueba con el reverso (líneas <<<), buena luz y sin reflejos. ¿Rellenar a mano?')) go('#/ficha/nueva'); }
   });
 
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
-    });
+    if (!camStream || !camStream.active) {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
+      });
+    }
     video.srcObject = camStream;
     await video.play();
   } catch (e) {
-    setSt('Sin acceso a la cámara: usa «Hacer foto»');
+    setSt('Sin cámara. Toca «Capturar ahora» para elegir una foto.');
+    document.getElementById('capturar').textContent = 'Elegir foto';
     return;
   }
   setSt('Preparando lector…');
@@ -508,6 +516,7 @@ async function vScan() {
   setSt('Buscando MRZ…');
   let tries = 0;
   while (!done && camStream && location.hash === myHash) {
+    if (paused) { await new Promise((r) => setTimeout(r, 120)); continue; }
     const vw = video.videoWidth, vh = video.videoHeight;
     if (vw && vh) {
       // El recuadro guía ocupa el 28%-68% del alto visible.
@@ -586,7 +595,7 @@ async function vFicha(id) {
   const servOpts = todos.slice(0, 25).map((s) => `<option value="${s.id}" ${s.id === base.servicioId ? 'selected' : ''}>${hora(s.creado)} ${fechaCorta(s.creado).slice(0, 5)} · ${esc(s.tipo || 'Servicio')} · ${esc(s.direccion || '')}</option>`).join('');
   $app.innerHTML = `
     <div class="row between">
-      <a class="back" href="${base.servicioId ? '#/servicio/' + base.servicioId : '#/'}">‹ Volver</a>
+      <button class="back" id="volver" data-href="${base.servicioId ? '#/servicio/' + base.servicioId : '#/'}">‹ Volver</button>
       <span class="pill ${f ? 'ok' : 'blue'}" id="saved">${f ? '<span class="dot"></span>Guardado · ' + hora(f.actualizado) : 'Se guarda al escribir'}</span>
     </div>
     <div class="col" style="gap:2px"><h1 style="font-size:22px">${scanned ? 'Confirmar filiación' : 'Filiación a mano'}</h1>
@@ -627,7 +636,7 @@ async function vFicha(id) {
       <div class="grid2" style="grid-template-columns:1fr 1fr 2fr">
         <button class="btn lg" id="copiar">Copiar</button>
         <button class="btn lg" id="qrF" aria-label="Compartir con QR">QR</button>
-        <a class="btn lg primary" href="#/scan">Siguiente</a>
+        <button class="btn lg primary" id="siguiente">Siguiente</button>
       </div>
     </div>
     ${f ? '<button class="btn danger" id="borrar">Eliminar esta ficha</button>' : ''}`;
@@ -647,7 +656,7 @@ async function vFicha(id) {
       if (val) { el.textContent = k === 'domicilio' && state.domicilioOCR && !state.domicilioConfirmado ? 'Revisar' : ''; el.classList.add('warn'); }
       else if (est) { el.textContent = est; el.classList.add('info'); }
       else { el.textContent = 'Falta'; el.classList.add('warn'); }
-      if (box) box.classList.toggle('missing', !val && !est);
+      if (box) { box.classList.toggle('missing', !val && !est); box.classList.toggle('ok', !!val); }
     }
     document.querySelectorAll('[data-estado]').forEach((b) => b.classList.toggle('on', state[b.dataset.estado + 'Estado'] === b.dataset.v));
     const conf = document.querySelector('[data-confirm]');
@@ -704,6 +713,16 @@ async function vFicha(id) {
     const serv = f.servicioId ? await db.get('servicios', f.servicioId) : null;
     showQr('Compartir filiación', { servicio: serv, filiaciones: [f] });
   };
+  // Al salir, avisa si faltan domicilio o teléfono (pero ya está todo guardado).
+  function avisoFaltan() {
+    const fal = faltan(state).filter((x) => x === 'domicilio' || x === 'teléfono');
+    if (!fal.length) return true;
+    return confirm(`Te falta por añadir ${fal.join(' y ')}. Ya se ha guardado la ficha. ¿Salir de todas formas?`);
+  }
+  document.getElementById('siguiente').onclick = () => { if (avisoFaltan()) go('#/scan'); };
+  const volver = document.getElementById('volver');
+  if (volver) volver.onclick = () => { if (avisoFaltan()) go(volver.dataset.href); };
+
   const del = document.getElementById('borrar');
   if (del) del.onclick = async () => {
     if (!confirm('¿Eliminar esta ficha? No se puede deshacer.')) return;
@@ -908,6 +927,15 @@ async function vAjustes() {
     <div class="field"><label for="a_codigos">Códigos de resolución (uno por línea)</label><textarea id="a_codigos" rows="8">${esc(cfg.codigos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_tipos">Tipos de servicio (uno por línea)</label><textarea id="a_tipos" rows="8">${esc(cfg.tipos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_cond">Condiciones de la persona (una por línea)</label><textarea id="a_cond" rows="6">${esc(cfg.condiciones.join('\n'))}</textarea></div>
+    <h2>Imagen de cabecera (solo en este móvil)</h2>
+    <div class="card" style="gap:8px">
+      <span class="soft small">Elige la imagen que verás arriba en Inicio. Se guarda solo en este iPhone, no se publica.</span>
+      <div class="row" style="gap:8px">
+        <label class="btn" style="text-transform:none;letter-spacing:0;font-size:15px;color:var(--text)">Elegir imagen<input type="file" id="a_header" accept="image/*" hidden></label>
+        ${cfg.headerImg ? '<button class="btn danger" id="a_headerQuitar">Quitar</button>' : ''}
+      </div>
+      ${cfg.headerImg ? `<img src="${cfg.headerImg}" alt="" style="height:48px;width:auto;border-radius:8px;align-self:flex-start">` : ''}
+    </div>
     <h2>Inicio de turno</h2>
     <div class="field"><label for="a_unidades">Unidades (una por línea)</label><textarea id="a_unidades" rows="4">${esc(cfg.unidades.join('\n'))}</textarea></div>
     <div class="field"><label for="a_oficiales">Oficiales · CP (uno por línea)</label><textarea id="a_oficiales" rows="4" placeholder="CP 12345 · J. García">${esc(cfg.oficiales.join('\n'))}</textarea></div>
@@ -945,6 +973,23 @@ async function vAjustes() {
       toast('Revisa la conexión a Internet');
     }
   };
+  const hdrIn = document.getElementById('a_header');
+  if (hdrIn) hdrIn.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const img = await createImageBitmap(file);
+      const scale = Math.min(1, 640 / img.width);
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      cfg.headerImg = c.toDataURL('image/jpeg', 0.85);
+      await saveCfg(); toast('Imagen de cabecera guardada'); vAjustes();
+    } catch (err) { alert('No he podido usar esa imagen'); }
+  });
+  const hdrDel = document.getElementById('a_headerQuitar');
+  if (hdrDel) hdrDel.onclick = async () => { cfg.headerImg = ''; await saveCfg(); toast('Imagen quitada'); vAjustes(); };
+
   document.getElementById('exp').onclick = async () => {
     const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -982,7 +1027,7 @@ async function vAjustes() {
 
 // ---------- Router ----------
 async function route() {
-  if (!location.hash.startsWith('#/scan')) stopCam();
+  if (!location.hash.startsWith('#/scan') && !location.hash.startsWith('#/ficha')) stopCam();
   const h = location.hash.replace(/^#\/?/, '');
   const [view, arg] = h.split('/');
   window.scrollTo(0, 0);

@@ -61,9 +61,18 @@ label,.lbl{font-size:11px;color:var(--muted);font-weight:700;letter-spacing:.3px
 input,select,textarea{width:100%;min-height:46px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:0 12px;font-size:16px;font-weight:600;outline:none}
 textarea{padding:10px 12px;min-height:76px;resize:vertical;font-weight:500;line-height:1.4}
 input:focus,select:focus,textarea:focus{border-color:var(--blue)}
-.missing input,.missing textarea{border-color:var(--warn-line);background:var(--warn-bg)}
-.lowconf input{border-color:var(--warn-line)}
-.alert{display:flex;gap:8px;align-items:center;background:var(--warn-bg);border:1px solid #5C4716;border-radius:12px;padding:10px 12px;font-size:13px;color:#F5D58A}
+.field.ok input,.field.ok textarea{border-color:#2f6b45;background:#12211a}
+.field.missing input,.field.missing textarea{border-color:var(--warn);background:#2a2008;border-width:2px}
+.field.missing input::placeholder{color:#C79A3A}
+.field.missing label{color:var(--warn)}
+.lowconf input{border-color:var(--warn-line);background:#2a2008}
+/* Insignias de estado del campo (Falta / Revisar / No facilitado) */
+.flag{font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;letter-spacing:.3px}
+.flag:empty{padding:0}
+.flag.warn{color:#1A0E02;background:var(--warn)}
+.flag.info{color:var(--blue-soft);background:var(--blue-bg)}
+.flag.ok{color:var(--ok-text);background:var(--ok-bg)}
+.alert{display:flex;gap:8px;align-items:center;background:#2a2008;border:1px solid var(--warn);border-radius:12px;padding:11px 12px;font-size:14px;font-weight:600;color:#F5D58A}
 .list{display:flex;flex-direction:column;gap:8px}
 .item{display:flex;align-items:center;gap:12px;background:var(--surface);border-radius:14px;padding:12px 14px}
 .item .t{font-size:13px;color:var(--muted);min-width:42px}
