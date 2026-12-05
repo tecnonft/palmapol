@@ -194,27 +194,28 @@ export function mrzToFicha(found) {
   };
 }
 
-// Busca el domicilio en el texto del reverso del DNI (campo "DOMICILIO").
+// Busca el domicilio en el texto del reverso del DNI (campo "DOMICILIO"/"DOMICILI").
 export function findDomicilio(text) {
-  const t = text.replace(/\r/g, '');
-  const m = t.match(/DOMICILI[O0][^\n]*\n?([\s\S]{0,160})/i);
+  const t = text.replace(/\r/g, '').toUpperCase();
+  const m = t.match(/DOMICILI[O0]?[^A-Z0-9\n]*\n?([\s\S]{0,180})/);
   if (!m) return '';
-  const stop = /(LUGAR DE NACIMIENTO|LUGAR DE NAC|HIJO|EQUIPO|IDESP|<<)/i;
+  const stop = /(LUGAR DE NAC|LUGAR NAC|HIJO|EQUIPO|IDESP|<<|NACIMIENTO|DNI|SOPORTE|VALIDEZ|FIRMA)/;
   const lines = m[1].split('\n').map((l) => l.trim()).filter(Boolean);
   const out = [];
   for (const l of lines) {
     if (stop.test(l)) break;
-    if (/[A-Za-zÁÉÍÓÚÑ]{3,}/.test(l)) out.push(l);
+    if (/[A-ZÁÉÍÓÚÑ]{3,}/.test(l) || /\d{4,5}/.test(l)) out.push(l);
     if (out.length >= 3) break;
   }
-  return out.join(', ').replace(/\s+/g, ' ').trim();
+  return out.join(', ').replace(/\s+/g, ' ').replace(/,\s*,/g, ',').trim();
 }
 
-// ---------- Anverso del DNI / documentos sin MRZ ----------
-const MESES = { ENE: '01', FEB: '02', MAR: '03', ABR: '04', MAY: '05', JUN: '06', JUL: '07', AGO: '08', SEP: '09', SET: '09', OCT: '10', NOV: '11', DIC: '12' };
+// ---------- Documentos sin MRZ: anverso del DNI, permisos de conducir, tarjetas, etc. ----------
+const MESES = { ENE: '01', FEB: '02', MAR: '03', ABR: '04', MAY: '05', JUN: '06', JUL: '07', AGO: '08', SEP: '09', SET: '09', OCT: '10', NOV: '11', DIC: '12',
+  JAN: '01', FEV: '02', AVR: '04', MAI: '05', JUIN: '06', JUIL: '07', AOU: '08', DEC: '12' };
 function fechasEn(text) {
   const out = [];
-  const re = /\b(\d{2})[ .\/-]*(\d{2}|[A-Z]{3})[ .\/-]*(\d{4})\b/g;
+  const re = /\b(\d{2})[ .\/-]*(\d{2}|[A-Z]{3,4})[ .\/-]*(\d{4})\b/g;
   let m;
   while ((m = re.exec(text))) {
     const mm = /^\d+$/.test(m[2]) ? m[2] : MESES[m[2]];
@@ -229,36 +230,72 @@ function dniValido(n) {
   const num = +((m[1] ? 'XYZ'.indexOf(m[1]) : '') + m[2]);
   return LETRAS_DNI[num % 23] === m[3];
 }
-function despuesDe(lines, re) {
+const esNombre = (l) => /^[A-ZÁÉÍÓÚÑÜÇ'’ -]{2,}$/.test((l || '').trim()) &&
+  !/NOMBRE|SEXO|NACIONAL|FECHA|APELLIDO|DOCUMENTO|VÁLIDO|VALIDO|SURNAME|GIVEN|VORNAME|PERMIS|PERMISO|CONDUC|TARJETA|SANITAR|SALUT|REINO|ESPAÑA|IDENTID|NUM|SOPORTE|DOMICIL|LUGAR/.test(l || '');
+function tras(lines, re, maxLines = 2) {
   const i = lines.findIndex((l) => re.test(l));
   if (i < 0) return '';
   const same = lines[i].replace(re, '').replace(/^[^A-ZÁÉÍÓÚÑ]+/, '').trim();
-  if (same.length >= 2 && !/[a-z]{3}/.test(same)) return same;
-  const isName = (l) => /^[A-ZÁÉÍÓÚÑÜ' -]{2,}$/.test(l || '') && !/NOMBRE|SEXO|NACIONAL|FECHA|APELLIDO|DOCUMENTO|VÁLIDO|VALIDO/.test(l);
+  if (same.length >= 2 && esNombre(same)) return same;
   const out = [];
-  for (let j = i + 1; j <= i + 2 && isName(lines[j]); j++) out.push(lines[j].trim());
+  for (let j = i + 1; j <= i + maxLines && esNombre(lines[j]); j++) out.push(lines[j].trim());
   return out.join(' ');
 }
-// Extrae lo que pueda del texto libre de un documento (sin MRZ). Siempre con confianza baja.
+// Campos numerados del permiso de conducir UE (igual en España y Alemania): 1 apellidos, 2 nombre, 5 número.
+function campoNumerado(lines, num) {
+  for (const l of lines) {
+    const m = l.match(new RegExp('^' + num + '[.º°)]?\\s+(.+)$'));
+    if (m && m[1].trim().length >= 2) return m[1].trim();
+  }
+  return '';
+}
+const limpiaNombre = (s) => (s || '').replace(/[0-9]+/g, '').replace(/\s+/g, ' ').trim();
+
+// Interpreta cualquier documento legible sin MRZ. Devuelve lo que encuentre, siempre con confianza baja.
 export function parseFront(text) {
   const T = text.toUpperCase().replace(/[|]/g, 'I');
   const lines = T.split('\n').map((l) => l.trim()).filter(Boolean);
   const out = { origen: 'ocr', confianza: 'baja' };
+
+  const esPermiso = /PERMISO DE CONDUC|DRIVING LICEN|F[UÜ]HRERSCHEIN|PERMIS DE CONDUIRE|CONDUCCI[OÓ]N/.test(T);
+  const esSanitaria = /TARJETA SANITAR|SEGURIDAD SOCIAL|IB-?SALUT|SERVEI DE SALUT|SNS|SISTEMA NACIONAL DE SALUD/.test(T);
+
+  // Número de documento
   const cand = (T.replace(/\s/g, ' ').match(/\b[XYZ0-9]?\d{7}[ -]?[A-Z]\b/g) || []).map((x) => x.replace(/[ -]/g, ''));
   const dni = cand.find(dniValido) || cand[0];
   if (dni) { out.numDoc = dni; out.tipoDoc = /^[XYZ]/.test(dni) ? 'NIE/TIE' : 'DNI'; }
-  if (/PERMISO DE CONDUC|DRIVING LICEN/.test(T)) out.tipoDoc = 'Permiso de conducir';
-  const ap = despuesDe(lines, /APELLIDOS|SURNAME|COGNOMS/);
-  const no = despuesDe(lines, /NOMBRE|GIVEN NAME|NOM\b/);
-  const nombre = [no, ap].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+
+  // Nombre: etiquetas ES/EN/DE/FR, o campos numerados del permiso.
+  let ap = tras(lines, /APELLIDOS|SURNAME|COGNOMS|\bNAME\b|\bNOM\b/);
+  let no = tras(lines, /NOMBRE|GIVEN NAME|VORNAME|PR[EÉ]NOM/);
+  if (esPermiso) {
+    ap = campoNumerado(lines, 1) || ap;
+    no = campoNumerado(lines, 2) || no;
+    out.tipoDoc = 'Permiso de conducir';
+    const n5 = campoNumerado(lines, 5);
+    if (n5) out.numDoc = n5.replace(/\s/g, '');
+  }
+  if (esSanitaria) out.tipoDoc = out.tipoDoc && out.tipoDoc !== 'DNI' ? out.tipoDoc : 'Tarjeta sanitaria';
+  let nombre = limpiaNombre([no, ap].filter(Boolean).join(' '));
+  // Último recurso: la línea en mayúsculas más larga que parezca un nombre.
+  if (!nombre) {
+    const cands = lines.filter(esNombre).sort((a, b) => b.length - a.length);
+    if (cands[0]) nombre = limpiaNombre(cands[0]);
+  }
   if (nombre) out.nombre = nombre;
+
+  // Fechas: nacimiento (la más antigua razonable) y caducidad (futura).
   const fs = fechasEn(T);
   const now = new Date().getFullYear();
-  const nac = fs.filter((f) => f.y < now - 13).sort((a, b) => a.y - b.y)[0];
+  const nac = fs.filter((f) => f.y < now - 13 && f.y > now - 110).sort((a, b) => a.y - b.y)[0];
   const cad = fs.filter((f) => f.y >= now).sort((a, b) => b.y - a.y)[0];
   if (nac) out.fechaNac = nac.d;
   if (cad) out.caducidad = cad.d;
-  if (/ESP\b|ESPAÑ|ESPAN/.test(T) && out.tipoDoc === 'DNI') out.nacionalidad = 'España';
+
+  if (/ESP\b|ESPAÑ|ESPAN/.test(T) && (out.tipoDoc === 'DNI' || !out.nacionalidad)) out.nacionalidad = out.nacionalidad || 'España';
+  if (/DEUTSCH|BUNDESREP/.test(T)) out.nacionalidad = 'Alemania';
+  if (/FRAN[CÇ]AIS|R[EÉ]PUBLIQUE FRAN/.test(T)) out.nacionalidad = 'Francia';
+  if (!out.tipoDoc) out.tipoDoc = 'Otro';
   return out;
 }
 export const hayDatos = (o) => !!(o.numDoc || o.nombre);

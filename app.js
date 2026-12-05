@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -22,8 +22,14 @@ const DEFAULTS = {
     'Detenido', 'Padre/Madre/Tutor', 'Otro'],
   horasServicioActivo: 4,
   horasTurno: 10,
-  unidad: '',
   equipo: '',
+  unidades: ['USEI-81', 'USEI-82', 'USEI-83', 'USEI-84'],
+  oficiales: [],
+  vehiculos: [],
+  companeros: [],
+  ultimaUnidad: '',
+  ultimoOficial: '',
+  ultimoVehiculo: '',
 };
 let cfg = { ...DEFAULTS };
 
@@ -220,19 +226,43 @@ async function vHome() {
 }
 
 // ----- Turno -----
+// Crea un <select> a partir de una lista de cfg, con el último elegido por defecto y opción de añadir.
+function selectLista(id, lista, ultimo, etiquetaAdd) {
+  const opts = (lista || []).map((v) => `<option ${v === ultimo ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  return `<select id="${id}">${lista && lista.length ? '' : '<option value="">—</option>'}${opts}<option value="__add">${esc(etiquetaAdd)}</option></select>`;
+}
+function montarAddSelect(id, lista, onAdd) {
+  const el = document.getElementById(id);
+  el._prev = el.value;
+  el.addEventListener('change', () => {
+    if (el.value === '__add') {
+      const v = (prompt(onAdd) || '').trim();
+      if (v) { if (!lista.includes(v)) lista.push(v); el.value = v; rellenaSelect(el, lista, v); }
+      else el.value = el._prev || (lista[0] || '');
+    }
+    el._prev = el.value;
+  });
+}
+function rellenaSelect(el, lista, sel) {
+  el.innerHTML = lista.map((v) => `<option ${v === sel ? 'selected' : ''}>${esc(v)}</option>`).join('') + `<option value="__add">${el.dataset.add || '➕ Añadir…'}</option>`;
+}
+
 async function vTurno() {
   setTabs('home', false);
   const t = await turnoActivo();
   if (t) {
     const ss = (await servicios()).filter((x) => x.turnoId === t.id);
+    const fila = (lbl, val) => `<div class="row between"><span class="muted small">${lbl}</span><b>${esc(val || '—')}</b></div>`;
     $app.innerHTML = `
       <div class="row between"><a class="back" href="#/">‹ Inicio</a><span class="pill ok"><span class="dot"></span>En turno</span></div>
       <h1>Turno en curso</h1>
       <div class="card" style="gap:6px">
-        <div class="row between"><span class="muted small">UNIDAD</span><b>${esc(t.unidad || '—')}</b></div>
-        <div class="row between"><span class="muted small">AGENTES</span><b>${[t.agente, t.companero].filter(Boolean).join(' · ') || '—'}</b></div>
-        <div class="row between"><span class="muted small">INICIO</span><b>${fechaCorta(t.inicio)} · ${hora(t.inicio)}</b></div>
-        <div class="row between"><span class="muted small">SERVICIOS</span><b>${ss.length}</b></div>
+        ${fila('UNIDAD', t.unidad)}
+        ${fila('OFICIAL', t.oficial)}
+        ${fila('AGENTES', [t.agente, t.companero].filter(Boolean).join(' · '))}
+        ${fila('VEHÍCULO', t.vehiculo)}
+        ${fila('INICIO', `${fechaCorta(t.inicio)} · ${hora(t.inicio)}`)}
+        ${fila('SERVICIOS', String(ss.length))}
       </div>
       <a class="btn lg primary" href="#/fin">Ver hoja de fin de turno</a>
       <button class="btn lg" id="cerrarT">Finalizar turno</button>
@@ -249,27 +279,38 @@ async function vTurno() {
     <div class="row between"><a class="back" href="#/">‹ Inicio</a></div>
     <h1>Iniciar turno</h1>
     <span class="muted">Se agruparán aquí todos los servicios de las próximas ${cfg.horasTurno || 10} horas, aunque pasen de medianoche.</span>
-    <div class="field"><label for="t_unidad">Unidad</label><input id="t_unidad" value="${esc(cfg.unidad)}" autocomplete="off" placeholder="Ej.: Unidad Nocturna 1 / Z-12"></div>
+    <div class="field"><label for="t_unidad">Unidad</label>${selectLista('t_unidad', cfg.unidades, cfg.ultimaUnidad || cfg.unidades[0], '➕ Añadir unidad…')}</div>
+    <div class="field"><label for="t_oficial">Oficial (CP)</label>${cfg.oficiales.length ? selectLista('t_oficial', cfg.oficiales, cfg.ultimoOficial, '➕ Añadir oficial…') : '<select id="t_oficial"><option value="">— Añade oficiales en Ajustes —</option><option value="__add">➕ Añadir oficial…</option></select>'}</div>
     <div class="grid2">
       <div class="field"><label for="t_placa">Tu carné / placa</label><input id="t_placa" value="${esc(cfg.placa)}" inputmode="numeric"></div>
-      <div class="field"><label for="t_comp">Compañero (carné)</label><input id="t_comp" value="${esc(cfg.companero)}" inputmode="numeric"></div>
+      <div class="field"><label for="t_comp">Compañero (CP)</label><input id="t_comp" list="compList" value="${esc(cfg.companero)}" inputmode="numeric" autocomplete="off"><datalist id="compList">${(cfg.companeros || []).map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
     </div>
+    <div class="field"><label for="t_veh">Vehículo (matrícula)</label>${cfg.vehiculos.length ? selectLista('t_veh', cfg.vehiculos, cfg.ultimoVehiculo, '➕ Añadir matrícula…') : '<select id="t_veh"><option value="">— Sin vehículo —</option><option value="__add">➕ Añadir matrícula…</option></select>'}</div>
     <div class="field"><label for="t_horas">Duración del turno (horas)</label><input id="t_horas" type="number" min="1" max="24" value="${cfg.horasTurno || 10}"></div>
     <div class="sticky-bottom"><button class="btn lg primary" id="empezar">EMPEZAR TURNO</button></div>`;
+  document.getElementById('t_unidad').dataset.add = '➕ Añadir unidad…';
+  document.getElementById('t_oficial').dataset.add = '➕ Añadir oficial…';
+  document.getElementById('t_veh').dataset.add = '➕ Añadir matrícula…';
+  montarAddSelect('t_unidad', cfg.unidades, 'Nueva unidad (ej.: USEI-85)');
+  montarAddSelect('t_oficial', cfg.oficiales, 'Oficial — CP y nombre (ej.: CP 12345 · J. García)');
+  montarAddSelect('t_veh', cfg.vehiculos, 'Matrícula del vehículo (ej.: 1234 ABC)');
   document.getElementById('empezar').onclick = async () => {
-    cfg.unidad = document.getElementById('t_unidad').value.trim();
+    const val = (id) => { const e = document.getElementById(id); return e && e.value && e.value !== '__add' ? e.value.trim() : ''; };
+    cfg.ultimaUnidad = val('t_unidad');
+    cfg.ultimoOficial = val('t_oficial');
+    cfg.ultimoVehiculo = val('t_veh');
     cfg.placa = document.getElementById('t_placa').value.trim();
     cfg.companero = document.getElementById('t_comp').value.trim();
+    if (cfg.companero && !cfg.companeros.includes(cfg.companero)) cfg.companeros.unshift(cfg.companero);
     cfg.horasTurno = Math.max(1, +document.getElementById('t_horas').value || 10);
     await saveCfg();
-    const turno = { id: uid(), inicio: Date.now(), cerrado: false, unidad: cfg.unidad, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno };
+    const turno = { id: uid(), inicio: Date.now(), cerrado: false, unidad: cfg.ultimaUnidad, oficial: cfg.ultimoOficial, vehiculo: cfg.ultimoVehiculo, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno };
     await db.put('turnos', turno); cloud('turnos', turno);
     toast('Turno iniciado'); go('#/');
   };
-  document.getElementById('t_unidad').focus();
 }
 
-// ----- Nuevo servicio -----
+// ----- Nuevo servicio -----// ----- Nuevo servicio -----
 const VIAS = '(calle|c\\/|carrer|avenida|avinguda|avda\\.?|av\\.?|plaza|pla[çc]a|pl\\.?|paseo|passeig|pg\\.?|camino|cam[ií]|carretera|ctra\\.?|ronda|v[ií]a|traves[ií]a|pasaje|polígono|urbanización)';
 function parseAviso(text) {
   const out = {};
@@ -386,10 +427,16 @@ async function vScan() {
     stopCam();
     setSt('Leído ✓');
     const datos = ocr.mrzToFicha(found);
-    // Segundo intento: domicilio (solo DNI español), con la misma imagen y sin guardarla.
-    if (sourceCanvas && datos.tipoDoc === 'DNI') {
+    // Segundo intento: domicilio del reverso (DNI/NIE), leyendo solo la parte de arriba (sin la MRZ).
+    if (sourceCanvas && (datos.tipoDoc === 'DNI' || datos.tipoDoc === 'NIE/TIE')) {
       setSt('Leyendo domicilio…');
-      try { const dom = ocr.findDomicilio(await ocr.readTextFrom(sourceCanvas)); if (dom) { datos.domicilio = dom; datos.domicilioOCR = true; } } catch (e) { /* sigue sin domicilio */ }
+      try {
+        const top = document.createElement('canvas');
+        top.width = sourceCanvas.width; top.height = Math.round(sourceCanvas.height * 0.72);
+        top.getContext('2d').drawImage(sourceCanvas, 0, 0);
+        const dom = ocr.findDomicilio(await ocr.readTextFrom(top));
+        if (dom) { datos.domicilio = dom; datos.domicilioOCR = true; }
+      } catch (e) { /* sigue sin domicilio */ }
     }
     const f = await crearFiliacion(datos);
     go(`#/ficha/${f.id}`);
@@ -802,7 +849,7 @@ async function vFin() {
   let ss, cab;
   if (turnoSel) {
     ss = all.filter((s) => s.turnoId === turnoSel.id).sort((a, b) => a.creado - b.creado);
-    cab = `${esc(turnoSel.unidad || 'Turno')} · ${[turnoSel.agente, turnoSel.companero].filter(Boolean).join(' · ')} · ${fechaCorta(turnoSel.inicio)} ${hora(turnoSel.inicio)}`;
+    cab = [turnoSel.unidad || 'Turno', turnoSel.oficial ? 'Oficial: ' + turnoSel.oficial : '', 'Agentes: ' + [turnoSel.agente, turnoSel.companero].filter(Boolean).join(', '), turnoSel.vehiculo ? 'Vehículo: ' + turnoSel.vehiculo : '', `${fechaCorta(turnoSel.inicio)} ${hora(turnoSel.inicio)}`].filter(Boolean).join(' · ');
   } else {
     ss = all.filter((s) => Date.now() - s.creado < horas * 3600e3).sort((a, b) => a.creado - b.creado);
     cab = `${cfg.placa ? 'Agente ' + esc(cfg.placa) : ''} · últimas ${horas} h`;
@@ -861,6 +908,10 @@ async function vAjustes() {
     <div class="field"><label for="a_codigos">Códigos de resolución (uno por línea)</label><textarea id="a_codigos" rows="8">${esc(cfg.codigos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_tipos">Tipos de servicio (uno por línea)</label><textarea id="a_tipos" rows="8">${esc(cfg.tipos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_cond">Condiciones de la persona (una por línea)</label><textarea id="a_cond" rows="6">${esc(cfg.condiciones.join('\n'))}</textarea></div>
+    <h2>Inicio de turno</h2>
+    <div class="field"><label for="a_unidades">Unidades (una por línea)</label><textarea id="a_unidades" rows="4">${esc(cfg.unidades.join('\n'))}</textarea></div>
+    <div class="field"><label for="a_oficiales">Oficiales · CP (uno por línea)</label><textarea id="a_oficiales" rows="4" placeholder="CP 12345 · J. García">${esc(cfg.oficiales.join('\n'))}</textarea></div>
+    <div class="field"><label for="a_vehiculos">Vehículos · matrículas (una por línea)</label><textarea id="a_vehiculos" rows="4" placeholder="1234 ABC">${esc(cfg.vehiculos.join('\n'))}</textarea></div>
     <button class="btn primary lg" id="guardarA">Guardar ajustes</button>
     <h2>Datos en este iPhone</h2>
     <div class="card"><span class="soft">${nS} servicios · ${nF} filiaciones. Solo están en este teléfono.</span>
@@ -876,6 +927,7 @@ async function vAjustes() {
     cfg.mapas = document.getElementById('a_mapas').value;
     cfg.horasServicioActivo = Math.max(1, +document.getElementById('a_horas').value || 4);
     cfg.codigos = lines('a_codigos'); cfg.tipos = lines('a_tipos'); cfg.condiciones = lines('a_cond');
+    cfg.unidades = lines('a_unidades'); cfg.oficiales = lines('a_oficiales'); cfg.vehiculos = lines('a_vehiculos');
     await saveCfg(); toast('Ajustes guardados');
   };
   document.getElementById('probarSync').onclick = async () => {
