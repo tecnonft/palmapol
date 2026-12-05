@@ -176,10 +176,13 @@ export function mrzToFicha(found) {
   const optional = (f.optional1 || '').replace(/</g, '');
   let tipoDoc = 'Documento de identidad';
   let numDoc = (f.documentNumber || '').replace(/</g, '');
+  let numSoporte = '';
   if (code.startsWith('P')) tipoDoc = 'Pasaporte';
   if (estado === 'ESP' && found.lines[0].length === 30) {
+    // En el DNI español: documentNumber = nº de SOPORTE; optional1 = nº de DNI (NIF). Queremos el DNI.
     tipoDoc = code.startsWith('ID') ? 'DNI' : 'NIE/TIE';
-    if (/^[XYZ0-9]\d{7}[A-Z]$/.test(optional)) numDoc = optional;
+    numSoporte = numDoc;
+    numDoc = optional || numDoc; // el DNI va en optional1, aunque el OCR lo deje imperfecto
   }
   return {
     origen: 'mrz',
@@ -187,6 +190,7 @@ export function mrzToFicha(found) {
     nombre: [nombreLimpio(f.firstName), nombreLimpio(f.lastName)].filter(Boolean).join(' '),
     tipoDoc,
     numDoc,
+    numSoporte,
     paisEmisor: paisNombre(estado),
     nacionalidad: paisNombre(f.nationality),
     fechaNac: fecha(f.birthDate, false),
