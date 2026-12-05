@@ -197,17 +197,31 @@ export function mrzToFicha(found) {
 // Busca el domicilio en el texto del reverso del DNI (campo "DOMICILIO"/"DOMICILI").
 export function findDomicilio(text) {
   const t = text.replace(/\r/g, '').toUpperCase();
-  const m = t.match(/DOMICILI[O0]?[^A-Z0-9\n]*\n?([\s\S]{0,180})/);
-  if (!m) return '';
-  const stop = /(LUGAR DE NAC|LUGAR NAC|HIJO|EQUIPO|IDESP|<<|NACIMIENTO|DNI|SOPORTE|VALIDEZ|FIRMA)/;
-  const lines = m[1].split('\n').map((l) => l.trim()).filter(Boolean);
-  const out = [];
-  for (const l of lines) {
-    if (stop.test(l)) break;
-    if (/[A-ZÁÉÍÓÚÑ]{3,}/.test(l) || /\d{4,5}/.test(l)) out.push(l);
-    if (out.length >= 3) break;
+  const stop = /(LUGAR DE NAC|LUGAR NAC|HIJO DE|HIJA DE|EQUIPO|IDESP|<<|NACIMIENTO|SOPORTE|VALIDEZ|FIRMA|SEXO|NACIONALID)/;
+  const limpia = (arr) => arr.join(', ').replace(/\s+/g, ' ').replace(/,\s*,/g, ',').replace(/^[,\s]+|[,\s]+$/g, '').trim();
+  // 1) Por etiqueta DOMICILIO / DOMICILI (admite errores de OCR).
+  const m = t.match(/DOMICIL\w*[^A-Z0-9\n]*\n?([\s\S]{0,180})/);
+  if (m) {
+    const out = [];
+    for (const l of m[1].split('\n').map((x) => x.trim()).filter(Boolean)) {
+      if (stop.test(l)) break;
+      if (/[A-ZÁÉÍÓÚÑ]{3,}/.test(l) || /\b\d{4,5}\b/.test(l)) out.push(l);
+      if (out.length >= 3) break;
+    }
+    const r = limpia(out);
+    if (r.length >= 5) return r;
   }
-  return out.join(', ').replace(/\s+/g, ' ').replace(/,\s*,/g, ',').trim();
+  // 2) Sin etiqueta: ancla en el código postal (5 cifras) y coge esa línea y la anterior.
+  const lines = t.split('\n').map((x) => x.trim()).filter(Boolean);
+  for (let i = 0; i < lines.length; i++) {
+    const cp = lines[i].match(/\b(\d{5})\b/);
+    if (cp && !stop.test(lines[i])) {
+      const prev = lines[i - 1] && /[A-ZÁÉÍÓÚÑ]{3,}/.test(lines[i - 1]) && !stop.test(lines[i - 1]) ? lines[i - 1] : '';
+      const r = limpia([prev, lines[i]]);
+      if (r.length >= 5) return r;
+    }
+  }
+  return '';
 }
 
 // ---------- Documentos sin MRZ: anverso del DNI, permisos de conducir, tarjetas, etc. ----------

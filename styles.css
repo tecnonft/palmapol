@@ -106,3 +106,10 @@ pre.out{white-space:pre-wrap;background:var(--deep);border-radius:12px;padding:1
 .sheet{background:var(--bg);border-top-left-radius:22px;border-top-right-radius:22px;width:100%;max-width:560px;padding:16px 16px calc(var(--safe-bottom) + 20px);display:flex;flex-direction:column;gap:12px}
 .qrbox{background:#fff;border-radius:16px;padding:8px;width:min(86vw,360px);align-self:center}
 .qrbox svg{display:block;width:100%;height:auto}
+.inwrap{position:relative}
+.inwrap input{padding-right:44px}
+.clearx{position:absolute;top:50%;right:6px;transform:translateY(-50%);width:32px;height:32px;border:0;border-radius:50%;background:#2A3340;color:#C9D1DB;font-size:15px;line-height:1;display:flex;align-items:center;justify-content:center}
+.clearx:active{background:#3a4556}
+.hintwarn{font-size:12px;font-weight:700;color:var(--warn);background:#2a2008;border-radius:8px;padding:6px 10px;display:block}
+.hintwarn[hidden]{display:none}
+.field.review input{border-color:var(--warn);background:#221a08}

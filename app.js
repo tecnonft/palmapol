@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -609,10 +609,14 @@ async function vFicha(id) {
     <div class="grid2">${inp('nacionalidad', 'Nacionalidad', 'autocomplete="off"')}${inp('fechaNac', 'Nacimiento', 'inputmode="numeric" placeholder="dd/mm/aaaa" autocomplete="off"')}</div>
     ${scanned ? `<div class="muted small">${[base.paisEmisor && 'Emisor: ' + esc(base.paisEmisor), base.sexo && 'Sexo: ' + base.sexo, base.caducidad && 'Caduca: ' + base.caducidad].filter(Boolean).join(' · ')}</div>` : ''}
     <div class="field" data-f="domicilio">
-      <div class="lblrow"><label for="f_domicilio">Domicilio${base.domicilioOCR ? ' · ¿es correcto?' : ''}</label><span class="flag" id="fl_domicilio"></span></div>
-      <input id="f_domicilio" data-k="domicilio" value="${esc(base.domicilio)}" placeholder="Calle, número, piso, ciudad" autocomplete="off">
+      <div class="lblrow"><label for="f_domicilio">Domicilio</label><span class="flag" id="fl_domicilio"></span></div>
+      <div class="inwrap">
+        <input id="f_domicilio" data-k="domicilio" value="${esc(base.domicilio)}" placeholder="Calle, número, piso, ciudad" autocomplete="off">
+        <button class="clearx" id="domClear" type="button" aria-label="Borrar domicilio">✕</button>
+      </div>
+      <span class="hintwarn" id="domAviso" ${base.domicilioOCR ? '' : 'hidden'}>⚠ Comprueba en el documento si es el domicilio actual (a veces no lo es)</span>
       <div class="chips">
-        ${base.domicilioOCR ? '<button class="chip" data-confirm="domicilio">Sí, correcto</button>' : ''}
+        ${base.domicilioOCR ? '<button class="chip" data-confirm="domicilio">Sí, es el actual</button>' : ''}
         <button class="chip" data-estado="domicilio" data-v="No facilitado">No facilitado</button>
         <button class="chip" data-estado="domicilio" data-v="No consta">No consta</button>
       </div>
@@ -653,10 +657,12 @@ async function vFicha(id) {
       const val = (state[k] || '').trim();
       const est = state[k + 'Estado'];
       el.className = 'flag';
-      if (val) { el.textContent = k === 'domicilio' && state.domicilioOCR && !state.domicilioConfirmado ? 'Revisar' : ''; el.classList.add('warn'); }
+      const revisar = k === 'domicilio' && val && state.domicilioOCR && !state.domicilioConfirmado;
+      if (revisar) { el.textContent = 'Revisar'; el.classList.add('warn'); }
+      else if (val) { el.textContent = 'OK'; el.classList.add('ok'); }
       else if (est) { el.textContent = est; el.classList.add('info'); }
       else { el.textContent = 'Falta'; el.classList.add('warn'); }
-      if (box) { box.classList.toggle('missing', !val && !est); box.classList.toggle('ok', !!val); }
+      if (box) { box.classList.toggle('missing', !val && !est); box.classList.toggle('ok', !!val && !revisar); box.classList.toggle('review', !!revisar); }
     }
     document.querySelectorAll('[data-estado]').forEach((b) => b.classList.toggle('on', state[b.dataset.estado + 'Estado'] === b.dataset.v));
     const conf = document.querySelector('[data-confirm]');
@@ -688,7 +694,7 @@ async function vFicha(id) {
       const k = el.dataset.k;
       state[k] = el.value;
       if (k === 'domicilio' || k === 'telefono') { if (el.value.trim()) state[k + 'Estado'] = ''; }
-      if (k === 'domicilio') state.domicilioConfirmado = true;
+      if (k === 'domicilio') { state.domicilioConfirmado = true; const av = document.getElementById('domAviso'); if (av) av.hidden = true; }
       refreshFlags();
       saveSoon();
     });
@@ -699,8 +705,15 @@ async function vFicha(id) {
     if (state[k + 'Estado']) { state[k] = ''; document.getElementById('f_' + k).value = ''; }
     refreshFlags(); saveSoon();
   }));
+  const domClear = document.getElementById('domClear');
+  if (domClear) domClear.onclick = () => {
+    state.domicilio = ''; state.domicilioConfirmado = false; state.domicilioOCR = false; state.domicilioEstado = '';
+    const el = document.getElementById('f_domicilio'); el.value = ''; el.focus();
+    const av = document.getElementById('domAviso'); if (av) av.hidden = true;
+    refreshFlags(); saveSoon();
+  };
   const conf = $app.querySelector('[data-confirm]');
-  if (conf) conf.addEventListener('click', () => { state.domicilioConfirmado = true; refreshFlags(); saveSoon(); });
+  if (conf) conf.addEventListener('click', () => { state.domicilioConfirmado = true; const av = document.getElementById('domAviso'); if (av) av.hidden = true; refreshFlags(); saveSoon(); });
   $app.querySelectorAll('[data-cond]').forEach((b) => b.addEventListener('click', () => {
     state.condicion = b.dataset.cond;
     $app.querySelectorAll('[data-cond]').forEach((x) => x.classList.toggle('on', x === b));
