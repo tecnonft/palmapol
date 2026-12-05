@@ -44,13 +44,14 @@ function textWorker() {
 export function warmUp() { mrzWorker().catch(() => {}); }
 
 // Convierte una zona de imagen a gris con contraste alto (mejora la MRZ).
-export function toCanvas(source, sx, sy, sw, sh, maxW = 1400, minW = 1000) {
+export function toCanvas(source, sx, sy, sw, sh, maxW = 1400, minW = 1000, plain = false) {
   const scale = sw < minW ? minW / sw : Math.min(1, maxW / sw);
   const c = document.createElement('canvas');
   c.width = Math.round(sw * scale);
   c.height = Math.round(sh * scale);
   const g = c.getContext('2d', { willReadFrequently: true });
   g.drawImage(source, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  if (plain) return c; // sin realce: mejor para texto impreso normal (domicilio)
   const img = g.getImageData(0, 0, c.width, c.height);
   const d = img.data;
   let min = 255, max = 0;
@@ -200,12 +201,16 @@ export function findDomicilio(text) {
   const stop = /(LUGAR DE NAC|LUGAR NAC|HIJO DE|HIJA DE|EQUIPO|IDESP|<<|NACIMIENTO|SOPORTE|VALIDEZ|FIRMA|SEXO|NACIONALID)/;
   const limpia = (arr) => arr.join(', ').replace(/\s+/g, ' ').replace(/,\s*,/g, ',').replace(/^[,\s]+|[,\s]+$/g, '').trim();
   // 1) Por etiqueta DOMICILIO / DOMICILI (admite errores de OCR).
-  const m = t.match(/DOMICIL\w*[^A-Z0-9\n]*\n?([\s\S]{0,180})/);
-  if (m) {
+  const idx = t.search(/DOMICIL/);
+  if (idx >= 0) {
+    const rest = t.slice(idx).split('\n').map((x) => x.trim()).filter(Boolean);
     const out = [];
-    for (const l of m[1].split('\n').map((x) => x.trim()).filter(Boolean)) {
+    for (let k = 0; k < rest.length; k++) {
+      const l = rest[k];
+      if (/DOMICIL/.test(l)) continue; // salta la línea de la etiqueta (DOMICILIO / DOMICILI)
       if (stop.test(l)) break;
-      if (/[A-ZÁÉÍÓÚÑ]{3,}/.test(l) || /\b\d{4,5}\b/.test(l)) out.push(l);
+      // La dirección empieza por calle/tipo de vía o por "C."; luego ciudad y provincia.
+      if (/[A-ZÁÉÍÓÚÑ]{3,}/.test(l)) out.push(l.replace(/\s+/g, ' '));
       if (out.length >= 3) break;
     }
     const r = limpia(out);
@@ -293,8 +298,10 @@ export function parseFront(text) {
   let nombre = limpiaNombre([no, ap].filter(Boolean).join(' '));
   // Último recurso: la línea en mayúsculas más larga que parezca un nombre.
   if (!nombre) {
-    const cands = lines.filter(esNombre).sort((a, b) => b.length - a.length);
-    if (cands[0]) nombre = limpiaNombre(cands[0]);
+    const malas = /PALMA|MALLORCA|BALEARS|ESPAÑA|ESPANA|NACIMIENTO|NAIXEMENT|NACIONALI|DOMICIL|LUGAR|LLOC|PROVINCIA|MADRID|BARCELONA|\bDE\b|\bFILL|\bHIJO|\bHIJA|VALID|SOPORTE|REINO|EQUIP/;
+    const cands = lines.filter((l) => esNombre(l) && !malas.test(l) && l.split(' ').length <= 5).sort((a, b) => b.length - a.length);
+    // Si parece el reverso del DNI (hay domicilio) no inventamos nombre: irá en la MRZ.
+    if (cands[0] && !out.domicilio) nombre = limpiaNombre(cands[0]);
   }
   if (nombre) out.nombre = nombre;
 
@@ -306,10 +313,13 @@ export function parseFront(text) {
   if (nac) out.fechaNac = nac.d;
   if (cad) out.caducidad = cad.d;
 
+  // Domicilio del reverso del DNI (por si venimos del modo genérico sin MRZ).
+  const dom = findDomicilio(text);
+  if (dom) { out.domicilio = dom; out.domicilioOCR = true; if (!out.tipoDoc || out.tipoDoc === 'Otro') out.tipoDoc = 'DNI'; }
   if (/ESP\b|ESPAÑ|ESPAN/.test(T) && (out.tipoDoc === 'DNI' || !out.nacionalidad)) out.nacionalidad = out.nacionalidad || 'España';
   if (/DEUTSCH|BUNDESREP/.test(T)) out.nacionalidad = 'Alemania';
   if (/FRAN[CÇ]AIS|R[EÉ]PUBLIQUE FRAN/.test(T)) out.nacionalidad = 'Francia';
   if (!out.tipoDoc) out.tipoDoc = 'Otro';
   return out;
 }
-export const hayDatos = (o) => !!(o.numDoc || o.nombre);
+export const hayDatos = (o) => !!(o.numDoc || o.nombre || o.domicilio);

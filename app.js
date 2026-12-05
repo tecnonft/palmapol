@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.6.1';
+const VERSION = '1.6.2';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -428,14 +428,11 @@ async function vScan() {
     stopCam();
     setSt('Leído ✓');
     const datos = ocr.mrzToFicha(found);
-    // Segundo intento: domicilio del reverso (DNI/NIE), leyendo solo la parte de arriba (sin la MRZ).
+    // Segundo intento: domicilio del reverso (DNI/NIE). sourceCanvas viene SIN realce (mejor para texto).
     if (sourceCanvas && (datos.tipoDoc === 'DNI' || datos.tipoDoc === 'NIE/TIE')) {
       setSt('Leyendo domicilio…');
       try {
-        const top = document.createElement('canvas');
-        top.width = sourceCanvas.width; top.height = Math.round(sourceCanvas.height * 0.72);
-        top.getContext('2d').drawImage(sourceCanvas, 0, 0);
-        const dom = ocr.findDomicilio(await ocr.readTextFrom(top));
+        const dom = ocr.findDomicilio(await ocr.readTextFrom(sourceCanvas));
         if (dom) { datos.domicilio = dom; datos.domicilioOCR = true; }
       } catch (e) { /* sigue sin domicilio */ }
     }
@@ -467,12 +464,13 @@ async function vScan() {
 
   // Procesa una imagen (del vídeo o de un archivo): MRZ en varias zonas y, si no, lectura de texto.
   async function procesarImagen(src, W, H) {
-    const full = ocr.toCanvas(src, 0, 0, W, H, 1800, 1400);
+    const full = ocr.toCanvas(src, 0, 0, W, H, 1800, 1400);          // con realce: para la MRZ
+    const plano = ocr.toCanvas(src, 0, 0, W, H, 2200, 1000, true);    // sin realce: para domicilio/texto
     const strip = (y0, y1) => ocr.toCanvas(src, 0, Math.round(H * y0), W, Math.round(H * (y1 - y0)), 1800, 1400);
-    if (await processPhoto([strip(0.5, 1), strip(0.65, 1), strip(0.3, 0.8), full], full)) return true;
+    if (await processPhoto([strip(0.5, 1), strip(0.65, 1), strip(0.3, 0.8), full], plano)) return true;
     setSt('Sin MRZ · leyendo texto…');
     try {
-      const datos = ocr.parseFront(await ocr.readTextFrom(full));
+      const datos = ocr.parseFront(await ocr.readTextFrom(plano));
       if (ocr.hayDatos(datos)) { done = true; stopCam(); const f = await crearFiliacion(datos); go(`#/ficha/${f.id}`); return true; }
     } catch (err) { /* sigue */ }
     return false;
@@ -541,14 +539,14 @@ async function vScan() {
       const c = ocr.toCanvas(video, sx, sy, sw, sh, 1400);
       tries++;
       try {
-        const ok = await processCanvas(c, true, () => ocr.toCanvas(video, 0, 0, vw, vh, 1800));
+        const ok = await processCanvas(c, true, () => ocr.toCanvas(video, 0, 0, vw, vh, 2200, 1000, true));
         if (ok) break;
       } catch (e) { /* sigue intentando */ }
       // Si tras unos intentos no hay MRZ, prueba a leer la CARA del DNI (nombre y número van delante).
       if ((tries === 16 || tries === 34) && !done) {
         setSt('Leyendo la cara del documento…');
         try {
-          const fc = ocr.toCanvas(video, 0, 0, vw, vh, 1800, 1400);
+          const fc = ocr.toCanvas(video, 0, 0, vw, vh, 2000, 1400, true);
           const datos = ocr.parseFront(await ocr.readTextFrom(fc));
           if (ocr.hayDatos(datos)) { done = true; stopCam(); const f = await crearFiliacion(datos); go(`#/ficha/${f.id}`); break; }
         } catch (e) { /* sigue */ }
