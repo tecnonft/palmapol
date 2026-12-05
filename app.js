@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.6.4';
+const VERSION = '1.7.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -101,8 +101,38 @@ function gps() {
   });
 }
 
+// Abre el navegador de mapas de forma fiable dentro de la app instalada.
+function abrirMaps(url) {
+  const a = document.createElement('a');
+  a.href = url; a.target = '_blank'; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+// Comprueba si una dirección existe en Palma (OpenStreetMap). Solo con conexión; si falla, no bloquea.
+async function geocodePalma(texto) {
+  const dir = (texto || '').trim();
+  if (dir.length < 4) return { estado: 'vacio' };
+  try {
+    const q = encodeURIComponent(`${dir}, Palma de Mallorca, Illes Balears`);
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&countrycodes=es&q=${q}`;
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 6000);
+    const r = await fetch(url, { signal: ctrl.signal, headers: { 'Accept-Language': 'ca,es' } });
+    clearTimeout(to);
+    if (!r.ok) return { estado: 'error' };
+    const arr = await r.json();
+    if (!arr.length) return { estado: 'no_encontrada' };
+    const a = arr[0];
+    const ad = a.address || {};
+    const ciudad = (ad.city || ad.town || ad.village || ad.municipality || '').toLowerCase();
+    const enPalma = ciudad.includes('palma') || (a.display_name || '').toLowerCase().includes('palma');
+    return { estado: enPalma ? 'palma' : 'fuera', lat: a.lat, lon: a.lon, nombre: a.display_name };
+  } catch (e) { return { estado: 'error' }; }
+}
+
 function mapsUrl(s) {
-  const dest = s.direccion ? `${s.direccion}, ${cfg.ciudad}` : (s.gps ? `${s.gps.lat},${s.gps.lng}` : cfg.ciudad);
+  const dest = (s.destLat && s.destLon) ? `${s.destLat},${s.destLon}`
+    : s.direccion ? `${s.direccion}, ${cfg.ciudad}` : (s.gps ? `${s.gps.lat},${s.gps.lng}` : cfg.ciudad);
   const q = encodeURIComponent(dest);
   return cfg.mapas === 'google'
     ? `https://www.google.com/maps/dir/?api=1&destination=${q}&travelmode=driving`
@@ -161,7 +191,7 @@ function fichaTexto(f) {
 
 async function servicioTexto(s) {
   const fs = (await filiaciones()).filter((f) => f.servicioId === s.id).sort((a, b) => a.creado - b.creado);
-  const out = [`${hora(s.creado)} · ${s.tipo || 'Servicio'} · ${s.direccion || 'sin dirección'}`];
+  const out = [`${hora(s.creado)} · ${s.tipo || 'Servicio'} · ${s.direccion || 'sin dirección'}${s.extra ? ' (' + s.extra + ')' : ''}`];
   if (s.incidencia) out.push(`Incidencia: ${s.incidencia}`);
   if (s.notas && s.notas.length) {
     out.push('', 'Anotaciones:');
@@ -193,12 +223,12 @@ async function vHome() {
     <div class="row between">
       <div class="col" style="gap:2px">${cfg.headerImg ? `<img src="${cfg.headerImg}" alt="PalmaPOL" style="height:42px;width:auto;border-radius:8px">` : '<span class="brand">Palma<em>POL</em></span>'}
       <span class="muted">${cfg.placa ? 'Agente ' + esc(cfg.placa) : '<a href="#/ajustes" style="color:var(--warn)">Pon tu nº de placa en Ajustes</a>'}</span></div>
-      <span class="pill ${sync.isStarted() ? 'ok' : 'blue'}">${sync.isStarted() ? '<span class="dot"></span>Equipo conectado' : (cfg.equipo ? 'Conectando…' : 'Datos solo en este iPhone')}</span>
+      ${sync.isStarted() ? '<span class="pill ok"><span class="dot"></span>Equipo conectado</span>' : (cfg.equipo ? '<span class="pill blue">Conectando…</span>' : '<a href="#/ajustes" class="pill warn">Conectar equipo ›</a>')}
     </div>
     ${turno ? `
       <a class="card link" href="#/turno" style="flex-direction:row;align-items:center;justify-content:space-between;border:1px solid #2A3340">
         <span class="col" style="gap:2px"><b style="font-size:15px">${esc(turno.unidad || 'Turno')}</b>
-        <span class="muted small">${[turno.agente, turno.companero].filter(Boolean).join(' · ')} · desde ${hora(turno.inicio)}</span></span>
+        <span class="muted small">${[turno.agente, turno.companero].filter(Boolean).join(' · ')} · desde ${hora(turno.inicio)} · ${hoy.length} servicio${hoy.length === 1 ? '' : 's'}</span></span>
         <span class="pill ok"><span class="dot"></span>En turno</span>
       </a>`
     : `<a class="big" href="#/turno" style="background:#1A1F26;min-height:72px"><svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:var(--blue-soft)"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg><div><b style="font-size:19px">INICIAR TURNO</b><span style="color:var(--muted)">Unidad y compañero · agrupa los servicios</span></div></a>`}
@@ -324,7 +354,7 @@ function parseAviso(text) {
   let t2 = t;
   if (tipo) t2 = t2.replace(new RegExp(tipo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), ' ');
   t2 = t2.replace(/v[ií]a p[uú]blica/ig, ' ');
-  const re = new RegExp(`${VIAS}\\s+([^,.;]+?)(?:\\s*(?:,|n[ºo°.]?|número|numero)?\\s*(\\d+[a-zA-Z]?))?(?=[,.;]|\\s+(?:en|con|por|requirente|requiere|hay|un|una)\\b|$)`, 'i');
+  const re = new RegExp(`${VIAS}\\s+([^,.;]+?)(?:\\s*(?:,|n[ºo°.]?|número|numero)?\\s*(\\d+[a-zA-Z]?))?(?=[,.;]|\\s+(?:en|con|por|requirente|requiere|hay|un|una|portal|piso|planta|escalera|esc|puerta|pta|bloque|bloc)\\b|$)`, 'i');
   const m = t2.match(re);
   if (m) {
     let via = m[1];
@@ -333,6 +363,15 @@ function parseAviso(text) {
     const nombre = m[2].trim().toLowerCase().split(/\s+/).map((w) => (['de', 'del', 'la', 'las', 'los', "d'", 'en'].includes(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
     out.direccion = `${via} ${nombre}${m[3] ? ', ' + m[3] : ''}`.replace(/\s+/g, ' ');
   }
+  // Datos extra de la vivienda (portal, escalera, piso, puerta, bloque) para la ficha del servicio.
+  const extra = [];
+  const grab = (re, etq) => { const mm = t.match(re); if (mm) extra.push(`${etq} ${mm[1].toUpperCase()}`); };
+  grab(/\b(?:portal)\s+(\w+)/i, 'portal');
+  grab(/\b(?:bloque|bloc)\s+(\w+)/i, 'bloque');
+  grab(/\b(?:escalera|esc\.?)\s+(\w+)/i, 'esc.');
+  grab(/\b(?:piso|planta)\s+(\w+)/i, 'piso');
+  grab(/\b(?:puerta|pta\.?)\s+(\w+)/i, 'pta.');
+  if (extra.length) out.extra = extra.join(', ');
   return out;
 }
 
@@ -347,7 +386,7 @@ async function vNuevo() {
     <div class="field"><label for="tipo">Tipo de servicio</label>
       <select id="tipo"><option value="">— Elegir —</option>${cfg.tipos.map((x) => `<option>${esc(x)}</option>`).join('')}<option value="__otro">Otro…</option></select></div>
     <div class="field" id="otroBox" hidden><label for="otro">Otro tipo</label><input id="otro" placeholder="Escribe el tipo de servicio"></div>
-    <div class="field"><label for="dir">Calle y número</label><input id="dir" autocomplete="off" placeholder="C/ ..., nº"></div>
+    <div class="field"><label for="dir">Calle y número</label><input id="dir" autocomplete="off" placeholder="C/ ..., nº"><span class="hint" id="geoTxt" style="text-align:left;display:none"></span></div>
     <div class="grid2">
       <div class="field"><label for="inc">Nº incidencia</label><input id="inc" inputmode="numeric" placeholder="Opcional"></div>
       <div class="field"><label>Ubicación</label><div class="muted" id="gpsTxt" style="min-height:46px;display:flex;align-items:center">Obteniendo GPS…</div></div>
@@ -364,13 +403,32 @@ async function vNuevo() {
   const aviso = document.getElementById('aviso');
   const tipo = document.getElementById('tipo');
   const dir = document.getElementById('dir');
-  let tocadoTipo = false, tocadoDir = false;
+  let tocadoTipo = false, tocadoDir = false, extraAuto = '';
+  let geo = { estado: 'desconocido' }, geoTimer = null;
+  const geoTxt = document.getElementById('geoTxt');
+  function pintaGeo() {
+    if (!geoTxt) return;
+    const m = { palma: ['✓ Dirección encontrada en Palma', 'var(--ok-text)'], fuera: ['⚠ Esa dirección parece estar FUERA de Palma. Revisa cómo está escrita.', 'var(--warn)'], no_encontrada: ['⚠ No encuentro esa calle en Palma. ¿Está bien escrita? (ej.: en catalán: «Banc de s’Oli», no «Banco de Aceite»)', 'var(--warn)'], buscando: ['Comprobando la dirección…', 'var(--muted)'], error: ['', ''], vacio: ['', ''], desconocido: ['', ''] };
+    const [txt, col] = m[geo.estado] || ['', ''];
+    geoTxt.textContent = txt; geoTxt.style.color = col; geoTxt.style.display = txt ? 'block' : 'none';
+  }
+  function compruebaDir() {
+    clearTimeout(geoTimer);
+    const v = dir.value.trim();
+    if (v.length < 4) { geo = { estado: 'vacio' }; pintaGeo(); return; }
+    geo = { estado: 'buscando' }; pintaGeo();
+    geoTimer = setTimeout(async () => {
+      const r = await geocodePalma(v);
+      geo = r; pintaGeo();
+    }, 700);
+  }
   tipo.addEventListener('change', () => { tocadoTipo = true; document.getElementById('otroBox').hidden = tipo.value !== '__otro'; });
-  dir.addEventListener('input', () => { tocadoDir = true; });
+  dir.addEventListener('input', () => { tocadoDir = true; compruebaDir(); });
   aviso.addEventListener('input', () => {
     const p = parseAviso(aviso.value);
     if (p.tipo && !tocadoTipo) tipo.value = p.tipo;
-    if (p.direccion && !tocadoDir) dir.value = p.direccion;
+    if (p.direccion && !tocadoDir) { dir.value = p.direccion; compruebaDir(); }
+    if (p.extra) extraAuto = p.extra;
   });
   aviso.focus();
   async function crear(navegar) {
@@ -379,12 +437,23 @@ async function vNuevo() {
       id: uid(), creado: t0, agente: cfg.placa, turnoId: turno ? turno.id : null,
       tipo: tipo.value === '__otro' ? document.getElementById('otro').value.trim() : tipo.value,
       direccion: dir.value.trim(),
+      extra: extraAuto,
       incidencia: document.getElementById('inc').value.trim(),
       notas: aviso.value.trim() ? [{ t: t0, texto: aviso.value.trim(), agente: cfg.placa }] : [],
       gps: pos, codigo: '', resolucion: '', cerrado: false,
     };
     if (!s.tipo && !s.direccion && !s.notas.length) { toast('Escribe al menos el aviso o la calle'); return; }
-    if (navegar) window.open(mapsUrl(s), '_blank'); // antes de cualquier espera, para que iOS no lo bloquee
+    if (navegar) {
+      // Guarda las coordenadas si la dirección se encontró en Palma.
+      if (geo.estado === 'palma' && geo.lat) { s.destLat = geo.lat; s.destLon = geo.lon; }
+      // Avisa ANTES de lanzar el navegador si la calle no está en Palma (suele ser un error de escritura).
+      if (geo.estado === 'fuera' || geo.estado === 'no_encontrada') {
+        const ok = confirm('No encuentro esa dirección en Palma. Puede estar mal escrita (p. ej. en castellano en vez de catalán). ¿Abrir el navegador igualmente?');
+        if (ok) abrirMaps(mapsUrl(s));
+      } else {
+        abrirMaps(mapsUrl(s)); // directo, dentro del mismo toque
+      }
+    }
     await db.put('servicios', s);
     cloud('servicios', s);
     go(`#/servicio/${s.id}`);
@@ -565,7 +634,7 @@ async function crearFiliacion(datos = {}) {
   const f = {
     id: uid(), creado: Date.now(), actualizado: Date.now(), agente: cfg.placa,
     servicioId: act ? act.id : null,
-    origen: 'manual', nombre: '', tipoDoc: 'DNI', numDoc: '', nacionalidad: '', paisEmisor: '',
+    origen: 'manual', nombre: '', tipoDoc: 'DNI', numDoc: '', nacionalidad: '', paisEmisor: '', foto: '',
     fechaNac: '', sexo: '', caducidad: '', domicilio: '', telefono: '', condicion: 'Identificado', observaciones: '',
     gps: null,
     ...datos,
@@ -634,6 +703,10 @@ async function vFicha(id) {
       <textarea id="f_observaciones" data-k="observaciones">${esc(base.observaciones)}</textarea></div>
     <div class="field"><label for="f_servicioId">Servicio</label>
       <select id="f_servicioId" data-k="servicioId"><option value="">Sin servicio (pendiente)</option>${servOpts}</select></div>
+    <div class="field"><span class="lbl">Foto (opcional)</span>
+      <div id="fotoBox">${base.foto ? `<div class="fotoWrap"><img src="${base.foto}" class="fotoThumb" alt="foto"><button class="clearx" id="fotoDel" type="button" aria-label="Quitar foto">✕</button></div>` : '<label class="btn ghost" style="justify-content:flex-start">+ Añadir foto<input id="fotoIn" type="file" accept="image/*" capture="environment" hidden></label>'}</div>
+      <span class="muted small">Se guarda cifrada en la app (no en el carrete ni en redes). Úsala solo si procede y bajo tu responsabilidad.</span>
+    </div>
     <div class="sticky-bottom">
       <div class="alert" id="falta" hidden>${ICON.warn}<span></span></div>
       <div class="grid2" style="grid-template-columns:1fr 1fr 2fr">
@@ -663,13 +736,20 @@ async function vFicha(id) {
       else { el.textContent = 'Falta'; el.classList.add('warn'); }
       if (box) { box.classList.toggle('missing', !val && !est); box.classList.toggle('ok', !!val && !revisar); box.classList.toggle('review', !!revisar); }
     }
+    for (const k of ['nacionalidad', 'fechaNac']) {
+      const el = document.getElementById('fl_' + k);
+      const box = document.querySelector(`[data-f="${k}"]`);
+      const val = (state[k] || '').trim();
+      if (el) { el.className = 'flag'; if (val) { el.textContent = 'OK'; el.classList.add('ok'); } else el.textContent = ''; }
+      if (box) { box.classList.toggle('ok', !!val); box.classList.remove('missing', 'review'); }
+    }
     document.querySelectorAll('[data-estado]').forEach((b) => b.classList.toggle('on', state[b.dataset.estado + 'Estado'] === b.dataset.v));
     const conf = document.querySelector('[data-confirm]');
     if (conf) conf.classList.toggle('on', !!state.domicilioConfirmado);
     const fal = faltan(state);
     const al = document.getElementById('falta');
     al.hidden = !fal.length;
-    al.querySelector('span').textContent = `Falta${fal.length > 1 ? 'n' : ''} ${fal.length} dato${fal.length > 1 ? 's' : ''}: ${fal.join(', ')}`;
+    if (fal.length) al.querySelector('span').textContent = `Falta${fal.length > 1 ? 'n' : ''} ${fal.length} dato${fal.length > 1 ? 's' : ''}: ${fal.join(', ')}`;
   }
 
   async function save() {
@@ -711,6 +791,32 @@ async function vFicha(id) {
     const av = document.getElementById('domAviso'); if (av) av.hidden = true;
     refreshFlags(); saveSoon();
   };
+  // Foto opcional de la filiación (cifrada, local + sincronizada).
+  function bindFoto() {
+    const box = document.getElementById('fotoBox');
+    const inp2 = document.getElementById('fotoIn');
+    const del = document.getElementById('fotoDel');
+    if (inp2) inp2.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0]; if (!file) return;
+      try {
+        const img = await createImageBitmap(file);
+        const sc = Math.min(1, 900 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        state.foto = c.toDataURL('image/jpeg', 0.7);
+        if (img.close) img.close();
+        box.innerHTML = `<div class="fotoWrap"><img src="${state.foto}" class="fotoThumb" alt="foto"><button class="clearx" id="fotoDel" type="button" aria-label="Quitar foto">✕</button></div>`;
+        bindFoto(); saveSoon();
+      } catch (err) { toast('No he podido usar esa foto'); }
+    });
+    if (del) del.onclick = () => {
+      state.foto = '';
+      box.innerHTML = '<label class="btn ghost" style="justify-content:flex-start">+ Añadir foto<input id="fotoIn" type="file" accept="image/*" capture="environment" hidden></label>';
+      bindFoto(); saveSoon();
+    };
+  }
+  bindFoto();
   const conf = $app.querySelector('[data-confirm]');
   if (conf) conf.addEventListener('click', () => { state.domicilioConfirmado = true; const av = document.getElementById('domAviso'); if (av) av.hidden = true; refreshFlags(); saveSoon(); });
   $app.querySelectorAll('[data-cond]').forEach((b) => b.addEventListener('click', () => {
@@ -851,9 +957,10 @@ async function vPersonas() {
   setTabs('personas');
   const fs = await filiaciones();
   const ss = await servicios();
-  const sName = (id) => { const s = ss.find((x) => x.id === id); return s ? `${s.tipo || 'Servicio'} ${hora(s.creado)}` : 'Sin servicio'; };
+  const sName = (id) => { const s = ss.find((x) => x.id === id); return s ? `${s.tipo || 'Servicio'} · ${fechaCorta(s.creado).slice(0, 5)} ${hora(s.creado)}${s.direccion ? ' · ' + s.direccion : ''}` : 'Sin servicio'; };
   $app.innerHTML = `<h1>Personas</h1>
-    <input id="q" type="search" placeholder="Buscar por nombre o documento" autocomplete="off">
+    <span class="muted small">Todas las filiaciones (tuyas y de tu equipo si está conectado). Toca una para ver o editar.</span>
+    <input id="q" type="search" placeholder="Buscar por nombre o nº de documento" autocomplete="off">
     <div class="list" id="res"></div>`;
   const render = (q) => {
     const qq = q.trim().toLowerCase();
@@ -941,7 +1048,7 @@ async function vAjustes() {
     <div class="field"><label for="a_cond">Condiciones de la persona (una por línea)</label><textarea id="a_cond" rows="6">${esc(cfg.condiciones.join('\n'))}</textarea></div>
     <h2>Imagen de cabecera (solo en este móvil)</h2>
     <div class="card" style="gap:8px">
-      <span class="soft small">Elige la imagen que verás arriba en Inicio. Se guarda solo en este iPhone, no se publica.</span>
+      <span class="soft small">Elige la imagen que verás arriba en Inicio. Se comparte con tu equipo si está conectado; no se publica en internet.</span>
       <div class="row" style="gap:8px">
         <label class="btn" style="text-transform:none;letter-spacing:0;font-size:15px;color:var(--text)">Elegir imagen<input type="file" id="a_header" accept="image/*" hidden></label>
         ${cfg.headerImg ? '<button class="btn danger" id="a_headerQuitar">Quitar</button>' : ''}
@@ -977,7 +1084,7 @@ async function vAjustes() {
     if (!cfg.equipo) { sync.stop(); est.className = 'pill blue'; est.textContent = 'Sin sincronizar'; toast('Sincronización desactivada'); return; }
     est.className = 'pill blue'; est.textContent = 'Conectando…';
     try {
-      await sync.start(cfg.equipo, { onChange: liveRefresh });
+      await sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida });
       est.className = 'pill ok'; est.innerHTML = '<span class="dot"></span>Sincronizando';
       toast('Conectado con tu equipo');
     } catch (e) {
@@ -996,11 +1103,11 @@ async function vAjustes() {
       c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       cfg.headerImg = c.toDataURL('image/jpeg', 0.85);
-      await saveCfg(); toast('Imagen de cabecera guardada'); vAjustes();
+      await saveCfg(); try { sync.pushConfig({ headerImg: cfg.headerImg }); } catch (e) { /* */ } toast('Imagen de cabecera guardada'); vAjustes();
     } catch (err) { alert('No he podido usar esa imagen'); }
   });
   const hdrDel = document.getElementById('a_headerQuitar');
-  if (hdrDel) hdrDel.onclick = async () => { cfg.headerImg = ''; await saveCfg(); toast('Imagen quitada'); vAjustes(); };
+  if (hdrDel) hdrDel.onclick = async () => { cfg.headerImg = ''; await saveCfg(); try { sync.pushConfig({ headerImg: '' }); } catch (e) { /* */ } toast('Imagen quitada'); vAjustes(); };
 
   document.getElementById('exp').onclick = async () => {
     const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
@@ -1063,6 +1170,13 @@ async function route() {
   }
 }
 
+// Aplica ajustes compartidos del equipo (imagen de cabecera).
+async function aplicaConfigCompartida(c) {
+  let cambiado = false;
+  if (c && typeof c.headerImg === 'string' && c.headerImg !== cfg.headerImg) { cfg.headerImg = c.headerImg; cambiado = true; }
+  if (cambiado) { await saveCfg(); const h = location.hash.replace(/^#\/?/, ''); if (h === '' || h.startsWith('ajustes')) liveRefresh(); }
+}
+
 // Refresca la pantalla cuando llegan datos del compañero, sin molestar si estás escribiendo.
 let pendingRefresh = false;
 function liveRefresh() {
@@ -1078,5 +1192,5 @@ window.addEventListener('hashchange', () => { pendingRefresh = false; route(); }
   persist();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   route();
-  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh }).catch(() => {});
+  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida }).catch(() => {});
 })();

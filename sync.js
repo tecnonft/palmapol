@@ -15,7 +15,7 @@ const CONFIG = {
 const STORES = ['servicios', 'filiaciones', 'turnos'];
 
 let app = null, fs = null, teamId = null, key = null;
-let started = false, onChange = null, listeners = [];
+let started = false, onChange = null, onConfig = null, listeners = [];
 
 export function isStarted() { return started; }
 
@@ -50,6 +50,7 @@ async function decrypt(rec) {
 export async function start(code, opts = {}) {
   if (!code || !code.trim()) return false;
   onChange = opts.onChange || null;
+  onConfig = opts.onConfig || null;
   await derive(code);
   if (!app) {
     app = FB.initializeApp(CONFIG);
@@ -62,6 +63,7 @@ export async function start(code, opts = {}) {
   await FB.signInAnonymously(FB.getAuth(app));
   stopListeners();
   for (const kind of STORES) listen(kind);
+  listenConfig();
   started = true;
   pushAllLocal(); // sube lo que ya tengas en este móvil
   return true;
@@ -92,6 +94,24 @@ function listen(kind) {
     if (changed && onChange) onChange();
   }, () => { /* error de red: Firestore reintenta solo */ });
   listeners.push(un);
+}
+
+// Ajustes compartidos del equipo (p. ej. la imagen de cabecera).
+function listenConfig() {
+  const ref = FB.doc(fs, 'equipos', teamId, 'config', 'shared');
+  const un = FB.onSnapshot(ref, async (snap) => {
+    if (!snap.exists()) return;
+    try { const obj = await decrypt(snap.data()); if (obj && onConfig) onConfig(obj); } catch (e) { /* */ }
+  }, () => {});
+  listeners.push(un);
+}
+export async function pushConfig(obj) {
+  if (!started) return;
+  try {
+    const payload = await encrypt(obj);
+    payload.actualizado = Date.now();
+    await FB.setDoc(FB.doc(fs, 'equipos', teamId, 'config', 'shared'), payload);
+  } catch (e) { /* */ }
 }
 
 // Sube/actualiza un registro (cifrado). Si no hay sincronización, no hace nada.
