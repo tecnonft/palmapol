@@ -1,6 +1,6 @@
 // Almacenamiento local en el iPhone (IndexedDB). Nada sale del dispositivo.
 const DB_NAME = 'palmapol';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 let dbp;
 
 function open() {
@@ -13,6 +13,7 @@ function open() {
       if (!db.objectStoreNames.contains('filiaciones')) db.createObjectStore('filiaciones', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('ajustes')) db.createObjectStore('ajustes', { keyPath: 'k' });
       if (!db.objectStoreNames.contains('turnos')) db.createObjectStore('turnos', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('subs')) db.createObjectStore('subs', { keyPath: 'deviceId' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

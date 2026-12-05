@@ -12,7 +12,7 @@ const CONFIG = {
   messagingSenderId: '157314704948',
   appId: '1:157314704948:web:538234b6bd35abda8c8c61',
 };
-const STORES = ['servicios', 'filiaciones', 'turnos'];
+const STORES = ['servicios', 'filiaciones', 'turnos', 'subs'];
 
 let app = null, fs = null, teamId = null, key = null;
 let started = false, onChange = null, onConfig = null, onNuevoServicio = null, yo = '', listeners = [];
@@ -87,8 +87,9 @@ function listen(kind) {
       if (ch.type === 'removed') continue; // los borrados no se propagan (evita borrados en cadena)
       try {
         const obj = await decrypt(ch.doc.data());
-        if (!obj || !obj.id) continue;
-        const cur = await db.get(kind, obj.id);
+        const key = kind === 'subs' ? obj && obj.deviceId : obj && obj.id;
+        if (!key) continue;
+        const cur = await db.get(kind, key);
         if (!cur || (obj.actualizado || obj.creado || 0) > (cur.actualizado || cur.creado || 0)) {
           await db.put(kind, obj);
           changed = true;
@@ -123,6 +124,16 @@ export async function pushConfig(obj) {
   } catch (e) { /* */ }
 }
 
+// Comparte la suscripción de avisos de este dispositivo con el equipo.
+export async function pushSub(obj) {
+  if (!started || !obj || !obj.deviceId) return;
+  try {
+    const payload = await encrypt(obj);
+    payload.actualizado = obj.actualizado || Date.now();
+    await FB.setDoc(FB.doc(fs, 'equipos', teamId, 'subs', obj.deviceId), payload);
+  } catch (e) { /* */ }
+}
+
 // Sube/actualiza un registro (cifrado). Si no hay sincronización, no hace nada.
 export async function push(kind, obj) {
   if (!started || !obj || !obj.id) return;
@@ -135,7 +146,7 @@ export async function push(kind, obj) {
 
 async function pushAllLocal() {
   for (const kind of STORES) {
-    const all = await db.all(kind);
-    for (const obj of all) await push(kind, obj);
+    if (kind === 'subs') { for (const obj of await db.all('subs')) await pushSub(obj); continue; }
+    for (const obj of await db.all(kind)) await push(kind, obj);
   }
 }

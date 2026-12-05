@@ -3,8 +3,9 @@ import { db, uid, persist } from './db.js';
 import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
+import * as push from './push.js';
 
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -450,6 +451,7 @@ async function vNuevo() {
     if (navegar && geo.estado === 'palma' && geo.lat) { s.destLat = geo.lat; s.destLon = geo.lon; }
     // Guarda (sin esperar) y navega a la ficha del servicio ANTES de abrir Mapas, para que no se cancele.
     db.put('servicios', s).then(() => cloud('servicios', s));
+    try { push.avisarNuevoServicio(s); } catch (e) { /* */ }
     go(`#/servicio/${s.id}`);
     if (navegar) {
       if (geo.estado === 'fuera' || geo.estado === 'no_encontrada') {
@@ -1083,12 +1085,12 @@ async function vAjustes() {
   };
   const avBtn = document.getElementById('activarAvisos');
   if (avBtn) avBtn.onclick = async () => {
-    if (!('Notification' in window)) { toast('Este iPhone no permite avisos aquí'); return; }
-    try {
-      const perm = await Notification.requestPermission();
-      if (perm === 'granted') { avBtn.textContent = '✓ Avisos activados'; toast('Avisos activados'); }
-      else toast('Avisos no permitidos. Actívalos en Ajustes del iPhone.');
-    } catch (e) { toast('Añade primero la app a la pantalla de inicio'); }
+    if (!push.soportado()) { toast('Añade la app a la pantalla de inicio y ábrela desde el icono'); return; }
+    avBtn.textContent = 'Activando…';
+    const r = await push.activar();
+    if (r.ok) { avBtn.textContent = '✓ Avisos activados'; toast('Avisos activados'); }
+    else if (r.motivo === 'denegado') { avBtn.textContent = 'Activar avisos de nuevo servicio'; toast('Permítelos en Ajustes del iPhone › PalmaPOL › Notificaciones'); }
+    else { avBtn.textContent = 'Activar avisos de nuevo servicio'; toast('Añade la app a la pantalla de inicio primero'); }
   };
   document.getElementById('probarSync').onclick = async () => {
     cfg.equipo = document.getElementById('a_equipo').value.trim();
