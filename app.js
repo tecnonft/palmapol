@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.6.3';
+const VERSION = '1.6.4';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -432,7 +432,14 @@ async function vScan() {
     if (sourceCanvas && (datos.tipoDoc === 'DNI' || datos.tipoDoc === 'NIE/TIE')) {
       setSt('Leyendo domicilio…');
       try {
-        const dom = ocr.findDomicilio(await ocr.readTextFrom(sourceCanvas));
+        let dom = ocr.findDomicilio(await ocr.readTextFrom(sourceCanvas));
+        if (!dom) {
+          // Reintento con la mitad superior ampliada (donde va el domicilio).
+          const top = document.createElement('canvas');
+          top.width = sourceCanvas.width; top.height = Math.round(sourceCanvas.height * 0.6);
+          top.getContext('2d').drawImage(sourceCanvas, 0, 0);
+          dom = ocr.findDomicilio(await ocr.readTextFrom(top));
+        }
         if (dom) { datos.domicilio = dom; datos.domicilioOCR = true; }
       } catch (e) { /* sigue sin domicilio */ }
     }
@@ -442,21 +449,14 @@ async function vScan() {
 
   async function processCanvas(c, strict, full) {
     const text = await ocr.readMrzFrom(c);
-    const found = ocr.findMrz(text, strict);
+    const found = ocr.findMrz(text);
     if (found) await finish(found, full);
     return !!found;
   }
-  // Para fotos: prueba varias zonas y prefiere una lectura con dígitos de control correctos.
+  // Para fotos: prueba varias zonas; solo acepta lecturas con dígitos de control correctos.
   async function processPhoto(canvases, full) {
-    const texts = [];
     for (const c of canvases) {
-      const text = await ocr.readMrzFrom(c);
-      texts.push(text);
-      const ok = ocr.findMrz(text, true);
-      if (ok) { await finish(ok, full); return true; }
-    }
-    for (const text of texts) {
-      const found = ocr.findMrz(text, false);
+      const found = ocr.findMrz(await ocr.readMrzFrom(c));
       if (found) { await finish(found, full); return true; }
     }
     return false;
@@ -464,10 +464,11 @@ async function vScan() {
 
   // Procesa una imagen (del vídeo o de un archivo): MRZ en varias zonas y, si no, lectura de texto.
   async function procesarImagen(src, W, H) {
-    const full = ocr.toCanvas(src, 0, 0, W, H, 1800, 1400);          // con realce: para la MRZ
     const plano = ocr.toCanvas(src, 0, 0, W, H, 2200, 1000, true);    // sin realce: para domicilio/texto
-    const strip = (y0, y1) => ocr.toCanvas(src, 0, Math.round(H * y0), W, Math.round(H * (y1 - y0)), 1800, 1400);
-    if (await processPhoto([strip(0.5, 1), strip(0.65, 1), strip(0.3, 0.8), full], plano)) return true;
+    const strip = (y0, y1, plain) => ocr.toCanvas(src, 0, Math.round(H * y0), W, Math.round(H * (y1 - y0)), 1800, 1400, plain);
+    // Prueba con y sin realce de contraste; la MRZ puede leerse mejor de una u otra forma.
+    const zonas = [strip(0.5, 1, false), strip(0.5, 1, true), strip(0.6, 1, true), strip(0.3, 0.85, false), ocr.toCanvas(src, 0, 0, W, H, 1800, 1400, false), plano];
+    if (await processPhoto(zonas, plano)) return true;
     setSt('Sin MRZ · leyendo texto…');
     try {
       const datos = ocr.parseFront(await ocr.readTextFrom(plano));
@@ -482,7 +483,7 @@ async function vScan() {
     if (!vw || !vh) { document.getElementById('foto').click(); return; } // sin cámara: elegir archivo
     paused = true; setSt('Capturando…');
     const ok = await procesarImagen(video, vw, vh);
-    if (!ok) { setSt('No lo he leído · acércalo, con buena luz'); paused = false; }
+    if (!ok) { setSt('No lo he leído. Mantén el reverso quieto dentro del recuadro, se lee solo.'); paused = false; }
   };
 
   // Alternativa si no hay cámara: elegir una imagen.

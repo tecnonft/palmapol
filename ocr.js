@@ -100,7 +100,7 @@ function keyFieldsValid(result) {
 }
 
 // Busca una MRZ válida en el texto del OCR. strict=true exige dígitos de control correctos.
-export function findMrz(text, strict = true) {
+export function findMrz(text) {
   const lines = cleanLines(text);
   let best = null;
   for (const f of FORMATS) {
@@ -111,8 +111,8 @@ export function findMrz(text, strict = true) {
       let r;
       try { r = parse(fixed, { autocorrect: true }); } catch (e) { continue; }
       if (r.valid) return { result: r, lines: fixed, confident: true };
-      if (keyFieldsValid(r)) best = best || { result: r, lines: fixed, confident: true };
-      else if (!strict) best = best || { result: r, lines: fixed, confident: false };
+      // Sin validez total, pero con nº documento + fechas y sus dígitos de control correctos: fiable.
+      if (keyFieldsValid(r)) best = best || { result: r, lines: fixed, confident: false };
     }
   }
   return best;
