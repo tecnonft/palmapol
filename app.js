@@ -4,7 +4,7 @@ import * as ocr from './ocr.js';
 import * as share from './share.js';
 import * as sync from './sync.js';
 
-const VERSION = '1.7.1';
+const VERSION = '1.8.0';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -433,10 +433,12 @@ async function vNuevo() {
     if (p.extra) extraAuto = p.extra;
   });
   aviso.focus();
-  async function crear(navegar) {
-    const turno = await turnoActivo();
+  let turnoActual = null;
+  turnoActivo().then((t) => { turnoActual = t; });
+  // Nota: handler SÍNCRONO para no perder el "gesto" del toque (iOS exige abrir Mapas dentro del toque).
+  function crear(navegar) {
     const s = {
-      id: uid(), creado: t0, agente: cfg.placa, turnoId: turno ? turno.id : null,
+      id: uid(), creado: t0, agente: cfg.placa, turnoId: turnoActual ? turnoActual.id : null,
       tipo: tipo.value === '__otro' ? document.getElementById('otro').value.trim() : tipo.value,
       direccion: dir.value.trim(),
       extra: extraAuto,
@@ -445,20 +447,17 @@ async function vNuevo() {
       gps: pos, codigo: '', resolucion: '', cerrado: false,
     };
     if (!s.tipo && !s.direccion && !s.notas.length) { toast('Escribe al menos el aviso o la calle'); return; }
+    if (navegar && geo.estado === 'palma' && geo.lat) { s.destLat = geo.lat; s.destLon = geo.lon; }
+    // Guarda (sin esperar) y navega a la ficha del servicio ANTES de abrir Mapas, para que no se cancele.
+    db.put('servicios', s).then(() => cloud('servicios', s));
+    go(`#/servicio/${s.id}`);
     if (navegar) {
-      // Guarda las coordenadas si la dirección se encontró en Palma.
-      if (geo.estado === 'palma' && geo.lat) { s.destLat = geo.lat; s.destLon = geo.lon; }
-      // Avisa ANTES de lanzar el navegador si la calle no está en Palma (suele ser un error de escritura).
       if (geo.estado === 'fuera' || geo.estado === 'no_encontrada') {
-        const ok = confirm('No encuentro esa dirección en Palma. Puede estar mal escrita (p. ej. en castellano en vez de catalán). ¿Abrir el navegador igualmente?');
-        if (ok) abrirMaps(s);
+        if (confirm('No encuentro esa dirección en Palma. Puede estar mal escrita (p. ej. en castellano en vez de catalán). ¿Abrir el navegador igualmente?')) abrirMaps(s);
       } else {
-        abrirMaps(s); // directo, dentro del mismo toque
+        abrirMaps(s);
       }
     }
-    await db.put('servicios', s);
-    cloud('servicios', s);
-    go(`#/servicio/${s.id}`);
   }
   document.getElementById('solo').onclick = () => crear(false);
   document.getElementById('ir').onclick = () => crear(true);
@@ -857,7 +856,8 @@ async function vFicha(id) {
 // ----- Servicio -----
 async function vServicio(id) {
   setTabs('servicios');
-  const s = await db.get('servicios', id);
+  let s = await db.get('servicios', id);
+  if (!s) { await new Promise((r) => setTimeout(r, 250)); s = await db.get('servicios', id); } // recién creado: reintento
   if (!s) { $app.innerHTML = '<div class="empty">Servicio no encontrado</div>'; return; }
   const fs = (await filiaciones()).filter((f) => f.servicioId === id).sort((a, b) => a.creado - b.creado);
   const codigos = cfg.codigos.includes(s.codigo) || !s.codigo ? cfg.codigos : [s.codigo, ...cfg.codigos];
@@ -1044,6 +1044,8 @@ async function vAjustes() {
       <div class="field"><label for="a_equipo">Código de equipo</label><input id="a_equipo" value="${esc(cfg.equipo)}" autocomplete="off" autocapitalize="none" placeholder="Ej.: 4518-4521-nocturno"></div>
       <div class="row" style="gap:8px"><span class="pill ${sync.isStarted() ? 'ok' : 'blue'}" id="syncEstado">${sync.isStarted() ? '<span class="dot"></span>Sincronizando' : 'Sin sincronizar'}</span>
         <button class="btn" id="probarSync" style="min-height:40px">Guardar y conectar</button></div>
+      <button class="btn" id="activarAvisos" style="min-height:40px">${('Notification' in window && Notification.permission === 'granted') ? '✓ Avisos activados' : 'Activar avisos de nuevo servicio'}</button>
+      <span class="muted small">Para que te avise con el móvil cuando tu compañero crea un servicio, añade PalmaPOL a la pantalla de inicio y activa los avisos. Si la app está cerrada del todo, el aviso puede no llegar (ver nota del chat).</span>
     </div>
     <div class="field"><label for="a_codigos">Códigos de resolución (uno por línea)</label><textarea id="a_codigos" rows="8">${esc(cfg.codigos.join('\n'))}</textarea></div>
     <div class="field"><label for="a_tipos">Tipos de servicio (uno por línea)</label><textarea id="a_tipos" rows="8">${esc(cfg.tipos.join('\n'))}</textarea></div>
@@ -1079,6 +1081,15 @@ async function vAjustes() {
     cfg.unidades = lines('a_unidades'); cfg.oficiales = lines('a_oficiales'); cfg.vehiculos = lines('a_vehiculos');
     await saveCfg(); toast('Ajustes guardados');
   };
+  const avBtn = document.getElementById('activarAvisos');
+  if (avBtn) avBtn.onclick = async () => {
+    if (!('Notification' in window)) { toast('Este iPhone no permite avisos aquí'); return; }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') { avBtn.textContent = '✓ Avisos activados'; toast('Avisos activados'); }
+      else toast('Avisos no permitidos. Actívalos en Ajustes del iPhone.');
+    } catch (e) { toast('Añade primero la app a la pantalla de inicio'); }
+  };
   document.getElementById('probarSync').onclick = async () => {
     cfg.equipo = document.getElementById('a_equipo').value.trim();
     await saveCfg();
@@ -1086,7 +1097,7 @@ async function vAjustes() {
     if (!cfg.equipo) { sync.stop(); est.className = 'pill blue'; est.textContent = 'Sin sincronizar'; toast('Sincronización desactivada'); return; }
     est.className = 'pill blue'; est.textContent = 'Conectando…';
     try {
-      await sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida });
+      await sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida, onNuevoServicio: avisaNuevoServicio, yo: cfg.placa });
       est.className = 'pill ok'; est.innerHTML = '<span class="dot"></span>Sincronizando';
       toast('Conectado con tu equipo');
     } catch (e) {
@@ -1172,6 +1183,35 @@ async function route() {
   }
 }
 
+// Avisa cuando el compañero crea un servicio: vibración, aviso en pantalla y notificación del móvil.
+function avisaNuevoServicio(s) {
+  try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) { /* */ }
+  const calle = s.direccion || 'sin dirección';
+  const tipo = s.tipo || 'Servicio';
+  bannerServicio(`Nuevo servicio: ${tipo}`, `${calle}${s.agente ? ' · ' + s.agente : ''}`, `#/servicio/${s.id}`);
+  if ('serviceWorker' in navigator && 'Notification' in window && Notification.permission === 'granted') {
+    navigator.serviceWorker.ready.then((reg) => {
+      reg.showNotification('Nuevo servicio asignado', {
+        body: `${tipo} · ${calle}`, tag: s.id, renotify: true,
+        data: { url: `#/servicio/${s.id}` }, vibrate: [200, 100, 200],
+      });
+    }).catch(() => {});
+  }
+}
+
+// Aviso grande en pantalla, tocable, que abre el servicio.
+let bannerT;
+function bannerServicio(titulo, sub, url) {
+  let el = document.getElementById('bigbanner');
+  if (!el) { el = document.createElement('a'); el.id = 'bigbanner'; document.body.appendChild(el); }
+  el.href = url;
+  el.innerHTML = `<div class="bb-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><path d="M12 7v6M9 10h6"/></svg></div><div class="bb-tx"><b>${esc(titulo)}</b><span>${esc(sub)}</span></div><div class="bb-go">Ver ›</div>`;
+  el.classList.add('show');
+  el.onclick = () => { el.classList.remove('show'); };
+  clearTimeout(bannerT);
+  bannerT = setTimeout(() => el.classList.remove('show'), 9000);
+}
+
 // Aplica ajustes compartidos del equipo (imagen de cabecera).
 async function aplicaConfigCompartida(c) {
   let cambiado = false;
@@ -1192,7 +1232,10 @@ window.addEventListener('hashchange', () => { pendingRefresh = false; route(); }
 (async () => {
   await loadCfg();
   persist();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.goto) go(e.data.goto); });
+  }
   route();
-  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida }).catch(() => {});
+  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida, onNuevoServicio: avisaNuevoServicio, yo: cfg.placa }).catch(() => {});
 })();

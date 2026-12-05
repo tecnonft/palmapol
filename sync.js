@@ -15,7 +15,7 @@ const CONFIG = {
 const STORES = ['servicios', 'filiaciones', 'turnos'];
 
 let app = null, fs = null, teamId = null, key = null;
-let started = false, onChange = null, onConfig = null, listeners = [];
+let started = false, onChange = null, onConfig = null, onNuevoServicio = null, yo = '', listeners = [];
 
 export function isStarted() { return started; }
 
@@ -51,6 +51,8 @@ export async function start(code, opts = {}) {
   if (!code || !code.trim()) return false;
   onChange = opts.onChange || null;
   onConfig = opts.onConfig || null;
+  onNuevoServicio = opts.onNuevoServicio || null;
+  yo = opts.yo || '';
   await derive(code);
   if (!app) {
     app = FB.initializeApp(CONFIG);
@@ -77,8 +79,10 @@ function stopListeners() { listeners.forEach((u) => { try { u(); } catch (e) { /
 
 function listen(kind) {
   const col = FB.collection(fs, 'equipos', teamId, kind);
+  let first = true;
   const un = FB.onSnapshot(col, async (snap) => {
     let changed = false;
+    const nuevos = [];
     for (const ch of snap.docChanges()) {
       if (ch.type === 'removed') continue; // los borrados no se propagan (evita borrados en cadena)
       try {
@@ -88,10 +92,15 @@ function listen(kind) {
         if (!cur || (obj.actualizado || obj.creado || 0) > (cur.actualizado || cur.creado || 0)) {
           await db.put(kind, obj);
           changed = true;
+          if (!first && ch.type === 'added' && !cur) nuevos.push(obj);
         }
       } catch (e) { /* de otro equipo o clave distinta: se ignora */ }
     }
+    first = false;
     if (changed && onChange) onChange();
+    if (kind === 'servicios' && onNuevoServicio) {
+      for (const obj of nuevos) if (obj.agente && obj.agente !== yo) onNuevoServicio(obj);
+    }
   }, () => { /* error de red: Firestore reintenta solo */ });
   listeners.push(un);
 }

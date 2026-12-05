@@ -117,3 +117,10 @@ pre.out{white-space:pre-wrap;background:var(--deep);border-radius:12px;padding:1
 .fotoWrap{position:relative;display:inline-block}
 .fotoThumb{max-width:160px;max-height:160px;border-radius:12px;display:block;border:1px solid var(--line)}
 .fotoWrap .clearx{top:8px;right:8px;transform:none}
+#bigbanner{position:fixed;left:10px;right:10px;top:calc(var(--safe-top) + 10px);z-index:50;display:flex;align-items:center;gap:12px;background:#15356E;color:#fff;border:1px solid #2E6BE6;border-radius:16px;padding:12px 14px;transform:translateY(-160%);transition:transform .3s;box-shadow:0 8px 24px #0008;text-decoration:none}
+#bigbanner.show{transform:translateY(0)}
+#bigbanner .bb-ic svg{width:30px;height:30px;color:#EA7A1E}
+#bigbanner .bb-tx{flex:1;min-width:0;display:flex;flex-direction:column}
+#bigbanner .bb-tx b{font-size:16px}
+#bigbanner .bb-tx span{font-size:13px;color:#C9D1DB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bigbanner .bb-go{background:#EA7A1E;color:#1A0E02;border-radius:999px;padding:8px 12px;font-size:13px;font-weight:800;white-space:nowrap}
