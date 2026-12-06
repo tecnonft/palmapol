@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -204,6 +204,7 @@ async function servicioTexto(s) {
     out.push('', `Filiaciones (${fs.length}):`);
     fs.forEach((f, i) => out.push('', `${i + 1}. ${fichaTexto(f)}`));
   }
+  if (s.relato) out.push('', `Relato: ${s.relato}`);
   if (s.codigo || s.resolucion) out.push('', `Resolución: ${[codeOf(s.codigo), s.resolucion].filter(Boolean).join(' — ')}`);
   return out.join('\n');
 }
@@ -302,7 +303,7 @@ async function vTurno() {
       <span class="muted small" style="text-align:center">Al finalizar, los próximos servicios empezarán un turno nuevo. Nada se borra.</span>`;
     document.getElementById('cerrarT').onclick = async () => {
       if (!confirm('¿Finalizar el turno? Los servicios siguientes irán a un turno nuevo.')) return;
-      t.cerrado = true; t.fin = Date.now();
+      t.cerrado = true; t.fin = Date.now(); t.actualizado = Date.now();
       await db.put('turnos', t); cloud('turnos', t);
       toast('Turno finalizado'); go('#/');
     };
@@ -336,8 +337,8 @@ async function vTurno() {
     cfg.companero = document.getElementById('t_comp').value.trim();
     if (cfg.companero && !cfg.companeros.includes(cfg.companero)) cfg.companeros.unshift(cfg.companero);
     cfg.horasTurno = Math.max(1, +document.getElementById('t_horas').value || 10);
-    await saveCfg();
-    const turno = { id: uid(), inicio: Date.now(), cerrado: false, unidad: cfg.ultimaUnidad, oficial: cfg.ultimoOficial, vehiculo: cfg.ultimoVehiculo, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno };
+    await saveCfg(); pushAjustesCompartidos();
+    const turno = { id: uid(), inicio: Date.now(), actualizado: Date.now(), cerrado: false, unidad: cfg.ultimaUnidad, oficial: cfg.ultimoOficial, vehiculo: cfg.ultimoVehiculo, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno };
     await db.put('turnos', turno); cloud('turnos', turno);
     toast('Turno iniciado'); go('#/');
   };
@@ -365,6 +366,25 @@ function parseAviso(text) {
     if (/^c\/$/i.test(via) || /^calle$/i.test(via)) via = 'C/';
     const nombre = m[2].trim().toLowerCase().split(/\s+/).map((w) => (['de', 'del', 'la', 'las', 'los', "d'", 'en'].includes(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
     out.direccion = `${via} ${nombre}${m[3] ? ', ' + m[3] : ''}`.replace(/\s+/g, ' ');
+  }
+  // Si no había palabra de vía (calle, av...), intenta deducir la calle: "<nombre> <número>".
+  if (!out.direccion) {
+    const words = t.replace(/[,.;]/g, ' ').split(/\s+/).filter(Boolean);
+    const stop = new Set(['ruidos', 'ruido', 'pelea', 'peleas', 'fiesta', 'fiestas', 'gitanos', 'molestias', 'molestia', 'alcohol', 'botellon', 'botellón', 'robo', 'hurto', 'accidente', 'discusion', 'discusión', 'venta', 'ambulante', 'persona', 'personas', 'sospechosa', 'sospechoso', 'aviso', 'requerimiento', 'control', 'en', 'por', 'un', 'una', 'hay', 'con', 'el', 'la', 'los', 'las', 'de', 'del', 'vía', 'via', 'publica', 'pública', 'gente', 'mucha', 'ruidosa', 'escandalo', 'escándalo', 'portal', 'piso', 'planta', 'escalera', 'esc', 'puerta', 'pta', 'bloque', 'bloc']);
+    let numIdx = -1, numTok = '';
+    for (let i = words.length - 1; i >= 0; i--) { if (/^\d+[a-zA-Z]?$/.test(words[i])) { numIdx = i; numTok = words[i]; break; } }
+    if (numIdx > 0) {
+      const parts = [];
+      for (let i = numIdx - 1; i >= 0 && parts.length < 3; i--) {
+        const w = words[i];
+        if (stop.has(w.toLowerCase())) { if (parts.length) break; else continue; }
+        parts.unshift(w);
+      }
+      if (parts.length) {
+        const nombre = parts.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+        out.direccion = `C/ ${nombre}, ${numTok}`;
+      }
+    }
   }
   // Datos extra de la vivienda (portal, escalera, piso, puerta, bloque) para la ficha del servicio.
   const extra = [];
@@ -439,7 +459,7 @@ async function vNuevo() {
   // Nota: handler SÍNCRONO para no perder el "gesto" del toque (iOS exige abrir Mapas dentro del toque).
   function crear(navegar) {
     const s = {
-      id: uid(), creado: t0, agente: cfg.placa, turnoId: turnoActual ? turnoActual.id : null,
+      id: uid(), creado: t0, actualizado: t0, agente: cfg.placa, turnoId: turnoActual ? turnoActual.id : null,
       tipo: tipo.value === '__otro' ? document.getElementById('otro').value.trim() : tipo.value,
       direccion: dir.value.trim(),
       extra: extraAuto,
@@ -770,10 +790,18 @@ async function vFicha(id) {
   }
   const saveSoon = () => { clearTimeout(timer); savedEl.textContent = 'Guardando…'; timer = setTimeout(save, 350); };
 
+  const maskFecha = (v) => {
+    const d = (v || '').replace(/\D/g, '').slice(0, 8);
+    let out = d.slice(0, 2);
+    if (d.length >= 3) out += '/' + d.slice(2, 4);
+    if (d.length >= 5) out += '/' + d.slice(4, 8);
+    return out;
+  };
   $app.querySelectorAll('[data-k]').forEach((el) => {
     const ev = el.tagName === 'SELECT' ? 'change' : 'input';
     el.addEventListener(ev, () => {
       const k = el.dataset.k;
+      if (k === 'fechaNac' && ev === 'input') { el.value = maskFecha(el.value); }
       state[k] = el.value;
       if (k === 'domicilio' || k === 'telefono') { if (el.value.trim()) state[k + 'Estado'] = ''; }
       if (k === 'domicilio') { state.domicilioConfirmado = true; const av = document.getElementById('domAviso'); if (av) av.hidden = true; }
@@ -894,6 +922,7 @@ async function vServicio(id) {
     <div class="field"><label for="s_codigo">Código de resolución</label>
       <select id="s_codigo"><option value="">— Elegir código —</option>${codigos.map((c) => `<option ${c === s.codigo ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
     <div class="field"><label for="s_res">Detalle de la resolución</label><input id="s_res" value="${esc(s.resolucion)}" placeholder="Ej.: se requiere a los moradores, cesan las molestias"></div>
+    <div class="field"><label for="s_relato">Relato · qué pasó (para el informe 90.30 / 90.50)</label><textarea id="s_relato" rows="4" placeholder="Describe lo ocurrido, actuaciones e indicaciones para redactar el informe después">${esc(s.relato || '')}</textarea></div>
     <button class="btn lg" id="qrS">Compartir con mi compañero (QR)</button>
     <div class="sticky-bottom"><div class="grid2">
       <button class="btn lg" id="copiarS">Copiar servicio</button>
@@ -903,14 +932,14 @@ async function vServicio(id) {
 
   let timer;
   const cur = { ...s };
-  const save = async () => { await db.put('servicios', cur); cloud('servicios', cur); };
+  const save = async () => { cur.actualizado = Date.now(); await db.put('servicios', cur); cloud('servicios', cur); };
   const bind = (elId, key, ev = 'input') => document.getElementById(elId).addEventListener(ev, (e) => {
     cur[key] = e.target.value;
     if (key === 'direccion') document.getElementById('irBtn').href = mapsUrl(cur);
     clearTimeout(timer); timer = setTimeout(save, 300);
   });
   bind('s_tipo', 'tipo'); bind('s_direccion', 'direccion'); bind('s_inc', 'incidencia'); bind('s_res', 'resolucion');
-  bind('s_codigo', 'codigo', 'change');
+  bind('s_codigo', 'codigo', 'change'); bind('s_relato', 'relato');
   document.getElementById('addNota').onclick = async () => {
     const el = document.getElementById('nota');
     if (!el.value.trim()) return;
@@ -1081,7 +1110,7 @@ async function vAjustes() {
     cfg.horasServicioActivo = Math.max(1, +document.getElementById('a_horas').value || 4);
     cfg.codigos = lines('a_codigos'); cfg.tipos = lines('a_tipos'); cfg.condiciones = lines('a_cond');
     cfg.unidades = lines('a_unidades'); cfg.oficiales = lines('a_oficiales'); cfg.vehiculos = lines('a_vehiculos');
-    await saveCfg(); toast('Ajustes guardados');
+    await saveCfg(); pushAjustesCompartidos(); toast('Ajustes guardados');
   };
   const avBtn = document.getElementById('activarAvisos');
   if (avBtn) avBtn.onclick = async () => {
@@ -1216,9 +1245,22 @@ function bannerServicio(titulo, sub, url) {
 
 // Aplica ajustes compartidos del equipo (imagen de cabecera).
 async function aplicaConfigCompartida(c) {
+  if (!c) return;
   let cambiado = false;
-  if (c && typeof c.headerImg === 'string' && c.headerImg !== cfg.headerImg) { cfg.headerImg = c.headerImg; cambiado = true; }
+  const set = (k) => { if (c[k] !== undefined && JSON.stringify(c[k]) !== JSON.stringify(cfg[k])) { cfg[k] = c[k]; cambiado = true; } };
+  if (typeof c.headerImg === 'string') set('headerImg');
+  for (const k of ['unidades', 'oficiales', 'vehiculos', 'codigos', 'tipos', 'condiciones']) set(k);
   if (cambiado) { await saveCfg(); const h = location.hash.replace(/^#\/?/, ''); if (h === '' || h.startsWith('ajustes')) liveRefresh(); }
+}
+
+// Sube al equipo los catálogos compartidos de Ajustes.
+function pushAjustesCompartidos() {
+  try {
+    sync.pushConfig({
+      headerImg: cfg.headerImg, unidades: cfg.unidades, oficiales: cfg.oficiales,
+      vehiculos: cfg.vehiculos, codigos: cfg.codigos, tipos: cfg.tipos, condiciones: cfg.condiciones,
+    });
+  } catch (e) { /* */ }
 }
 
 // Refresca la pantalla cuando llegan datos del compañero, sin molestar si estás escribiendo.
@@ -1232,6 +1274,9 @@ document.addEventListener('focusout', () => { if (pendingRefresh) { pendingRefre
 
 window.addEventListener('hashchange', () => { pendingRefresh = false; route(); });
 (async () => {
+  // En Safari (no instalada) el contenido queda bajo la hora/isla: añade margen superior.
+  const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  if (!standalone) document.body.classList.add('inbrowser');
   await loadCfg();
   persist();
   if ('serviceWorker' in navigator) {

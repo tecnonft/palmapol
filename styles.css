@@ -124,3 +124,6 @@ pre.out{white-space:pre-wrap;background:var(--deep);border-radius:12px;padding:1
 #bigbanner .bb-tx b{font-size:16px}
 #bigbanner .bb-tx span{font-size:13px;color:#C9D1DB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bigbanner .bb-go{background:#EA7A1E;color:#1A0E02;border-radius:999px;padding:8px 12px;font-size:13px;font-weight:800;white-space:nowrap}
+body.inbrowser #app{padding-top:calc(env(safe-area-inset-top,0px) + 54px)}
+body.inbrowser #bigbanner{top:calc(env(safe-area-inset-top,0px) + 54px)}
+body.inbrowser #toast{top:calc(env(safe-area-inset-top,0px) + 56px)}
