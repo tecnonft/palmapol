@@ -6,7 +6,7 @@ import * as sync from './sync.js';
 // Clave pública VAPID (puede ser pública; la privada vive solo en el servicio de envío).
 const VAPID_PUBLIC = 'BIDA4ggbIwVwdP1H99KHyda3exA5j3rxtrnnwwFO0s3XAVU7iLjfQWPKG8ui2njEwkrB8gCDv7gfYnUXJ6yjxE8';
 // URL del servicio de envío (se rellena al desplegar el Worker). Vacío = push desactivado.
-export const PUSH_URL = '';
+export const PUSH_URL = 'https://palmapol-push.tecnonft.workers.dev/';
 
 export function soportado() {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
