@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.2';
+const VERSION = '1.9.3';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -1131,6 +1131,7 @@ async function vAjustes() {
       await sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida, onNuevoServicio: avisaNuevoServicio, yo: cfg.placa });
       est.className = 'pill ok'; est.innerHTML = '<span class="dot"></span>Sincronizando';
       toast('Conectado con tu equipo');
+      setTimeout(pushAjustesCompartidos, 2000);   // comparte tus catálogos al conectar
     } catch (e) {
       est.className = 'pill warn'; est.textContent = 'No se pudo conectar';
       toast('Revisa la conexión a Internet');
@@ -1147,11 +1148,11 @@ async function vAjustes() {
       c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       cfg.headerImg = c.toDataURL('image/jpeg', 0.85);
-      await saveCfg(); try { sync.pushConfig({ headerImg: cfg.headerImg }); } catch (e) { /* */ } toast('Imagen de cabecera guardada'); vAjustes();
+      await saveCfg(); pushAjustesCompartidos(); toast('Imagen de cabecera guardada'); vAjustes();
     } catch (err) { alert('No he podido usar esa imagen'); }
   });
   const hdrDel = document.getElementById('a_headerQuitar');
-  if (hdrDel) hdrDel.onclick = async () => { cfg.headerImg = ''; await saveCfg(); try { sync.pushConfig({ headerImg: '' }); } catch (e) { /* */ } toast('Imagen quitada'); vAjustes(); };
+  if (hdrDel) hdrDel.onclick = async () => { cfg.headerImg = ''; await saveCfg(); pushAjustesCompartidos(); toast('Imagen quitada'); vAjustes(); };
 
   document.getElementById('exp').onclick = async () => {
     const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
@@ -1244,13 +1245,32 @@ function bannerServicio(titulo, sub, url) {
 }
 
 // Aplica ajustes compartidos del equipo (imagen de cabecera).
+// Une dos listas sin duplicados (vale para textos u objetos).
+function mergeList(a, b) {
+  const out = Array.isArray(a) ? a.slice() : [];
+  const seen = new Set(out.map((x) => JSON.stringify(x)));
+  for (const x of (Array.isArray(b) ? b : [])) {
+    const k = JSON.stringify(x);
+    if (!seen.has(k)) { seen.add(k); out.push(x); }
+  }
+  return out;
+}
 async function aplicaConfigCompartida(c) {
   if (!c) return;
   let cambiado = false;
-  const set = (k) => { if (c[k] !== undefined && JSON.stringify(c[k]) !== JSON.stringify(cfg[k])) { cfg[k] = c[k]; cambiado = true; } };
-  if (typeof c.headerImg === 'string') set('headerImg');
-  for (const k of ['unidades', 'oficiales', 'vehiculos', 'codigos', 'tipos', 'condiciones']) set(k);
-  if (cambiado) { await saveCfg(); const h = location.hash.replace(/^#\/?/, ''); if (h === '' || h.startsWith('ajustes')) liveRefresh(); }
+  // Imagen de cabecera: adopta solo si viene una (un vacío no borra la tuya).
+  if (typeof c.headerImg === 'string' && c.headerImg && c.headerImg !== cfg.headerImg) { cfg.headerImg = c.headerImg; cambiado = true; }
+  // Catálogos: se FUSIONAN (unión), así no se pierde lo que cada móvil tenga puesto.
+  for (const k of ['unidades', 'oficiales', 'vehiculos', 'codigos', 'tipos', 'condiciones']) {
+    if (c[k] === undefined) continue;
+    const union = mergeList(cfg[k], c[k]);
+    if (JSON.stringify(union) !== JSON.stringify(cfg[k] || [])) { cfg[k] = union; cambiado = true; }
+  }
+  if (cambiado) {
+    await saveCfg();
+    pushAjustesCompartidos();   // re-sube la unión para que el equipo converja
+    const h = location.hash.replace(/^#\/?/, ''); if (h === '' || h.startsWith('ajustes')) liveRefresh();
+  }
 }
 
 // Sube al equipo los catálogos compartidos de Ajustes.
@@ -1284,5 +1304,7 @@ window.addEventListener('hashchange', () => { pendingRefresh = false; route(); }
     navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.goto) go(e.data.goto); });
   }
   route();
-  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida, onNuevoServicio: avisaNuevoServicio, yo: cfg.placa }).catch(() => {});
+  if (cfg.equipo) sync.start(cfg.equipo, { onChange: liveRefresh, onConfig: aplicaConfigCompartida, onNuevoServicio: avisaNuevoServicio, yo: cfg.placa })
+    .then(() => { setTimeout(pushAjustesCompartidos, 3000); })   // sube lo que ya tengas, tras fusionar lo recibido
+    .catch(() => {});
 })();

@@ -275,9 +275,9 @@ function campoNumerado(lines, num) {
 const limpiaNombre = (s) => (s || '').replace(/[0-9]+/g, '').replace(/\s+/g, ' ').trim();
 
 // ---------- Hoja de denuncia (Policía Nacional / comisaría): texto en prosa ----------
-// Ej. (datos ficticios): "...con domicilio en Calle Ejemplo, Nº 1, de Palma De Mallorca, teléfono 600000000.
-//       ...TARJETA DE IDENTIDAD DE EXTRANJERO (ESPAÑOLA), nación Ejemplo, número Y0000000Z,
-//       expedido a nombre de Nombre APELLIDO, con fecha de nacimiento 01-01-2000, ... número de soporte E00000000."
+// Ej. (datos inventados): "...con domicilio en Calle Ejemplo, Nº 10, de Palma De Mallorca, teléfono 600000000.
+//       ...TARJETA DE IDENTIDAD DE EXTRANJERO (ESPAÑOLA), nación Marruecos, número X1234567L,
+//       expedido a nombre de Juan Ejemplo Pérez, con fecha de nacimiento 01-01-2000, ... número de soporte A00000000."
 export function esDenuncia(text) {
   return /RELACI[OÓ]N DE OBJETOS|L\s*\.?\s*E\s*\.?\s*CRIM|MANIFIESTA|DENUNCIA LOS HECHOS|CONSTE Y CERTIFICO|RESPONSABILIDAD PENAL/i.test(text || '');
 }
@@ -293,7 +293,7 @@ export function parseDenuncia(text) {
   let nombre = m(/expedid[oa] a nombre de\s+(.+?)\s*(?:,|\bcon\b|\bnacido\b|\bde nacionalidad\b)/i);
   if (nombre) out.nombre = tit(nombre.replace(/\s{2,}/g, ' '));
 
-  // Documento: "número Y8105547Q" (NIE/TIE o DNI). Excluye el número de soporte.
+  // Documento: "número X1234567L" (NIE/TIE o DNI). Excluye el número de soporte.
   const sinSoporte = flat.replace(/n[uú]mero de soporte\s+[A-Z0-9]+/ig, ' ');
   const docs = (sinSoporte.match(/\b[XYZ]?\d{7,8}\s?[A-Z]\b/g) || []).map((x) => x.replace(/\s/g, ''));
   const doc = docs.find((d) => /^[XYZ]/.test(d)) || docs.find(dniValido) || docs[0];
@@ -322,7 +322,7 @@ export function parseDenuncia(text) {
     out.domicilio = tit(dom); out.domicilioOCR = true;
   }
 
-  // Teléfono: "teléfono 641824362".
+  // Teléfono: "teléfono 600000000".
   const tel = m(/tel[eé]fono[:\s]*(\+?\d[\d ]{6,})/i);
   if (tel) out.telefono = tel.replace(/\s/g, '');
 
