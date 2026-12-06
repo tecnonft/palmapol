@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.4';
+const VERSION = '1.9.5';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -990,18 +990,41 @@ async function vPersonas() {
   setTabs('personas');
   const fs = await filiaciones();
   const ss = await servicios();
-  const sName = (id) => { const s = ss.find((x) => x.id === id); return s ? `${s.tipo || 'Servicio'} · ${fechaCorta(s.creado).slice(0, 5)} ${hora(s.creado)}${s.direccion ? ' · ' + s.direccion : ''}` : 'Sin servicio'; };
+  const byId = new Map(ss.map((s) => [s.id, s]));
+  // Título del servicio: "Calle Aragón, 23 (Pelea)".
+  const sTitulo = (s) => `${s.direccion || 'Sin dirección'} (${s.tipo || 'Servicio'})`;
   $app.innerHTML = `<h1>Personas</h1>
-    <span class="muted small">Todas las filiaciones (tuyas y de tu equipo si está conectado). Toca una para ver o editar.</span>
-    <input id="q" type="search" placeholder="Buscar por nombre o nº de documento" autocomplete="off">
+    <span class="muted small">Todas las filiaciones agrupadas por servicio (tuyas y de tu equipo si está conectado). Toca una para ver o editar.</span>
+    <input id="q" type="search" placeholder="Buscar por nombre, documento o calle" autocomplete="off">
     <div class="list" id="res"></div>`;
   const render = (q) => {
-    const qq = q.trim().toLowerCase();
-    const list = fs.filter((f) => !qq || (f.nombre || '').toLowerCase().includes(qq) || (f.numDoc || '').toLowerCase().includes(qq));
-    document.getElementById('res').innerHTML = list.slice(0, 200).map((f) => `
-      <a class="item" href="#/ficha/${f.id}"><span class="t">${fechaCorta(f.creado).slice(0, 5)}<br>${hora(f.creado)}</span>
-      <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')} · ${esc(f.condicion || '')} · ${esc(sName(f.servicioId))}</span></span>
-      ${faltan(f).length ? '<span class="code warn">Falta</span>' : ''}</a>`).join('') || '<div class="empty">Sin resultados</div>';
+    const norm = (v) => (v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); // "aragon" encuentra "Aragón"
+    const qq = norm(q.trim());
+    const has = (v) => norm(v).includes(qq);
+    const list = fs.filter((f) => {
+      if (!qq) return true;
+      const s = byId.get(f.servicioId);
+      return has(f.nombre) || has(f.numDoc) || (s && (has(s.direccion) || has(s.tipo)));
+    }).slice(0, 200);
+    // Agrupar por servicio; el grupo con la filiación más reciente va primero (fs ya viene del más nuevo al más viejo).
+    const grupos = new Map();
+    for (const f of list) {
+      const key = byId.has(f.servicioId) ? f.servicioId : '';
+      if (!grupos.has(key)) grupos.set(key, []);
+      grupos.get(key).push(f);
+    }
+    document.getElementById('res').innerHTML = [...grupos].map(([key, gs]) => {
+      const s = byId.get(key);
+      gs.sort((a, b) => a.creado - b.creado); // dentro del servicio, en orden de identificación
+      const n = `${gs.length} persona${gs.length === 1 ? '' : 's'}`;
+      const head = s
+        ? `<a class="grp" href="#/servicio/${s.id}"><b>${esc(sTitulo(s))}</b><span class="muted small">Servicio · ${fechaCorta(s.creado).slice(0, 5)} ${hora(s.creado)} · ${n} ›</span></a>`
+        : `<div class="grp"><b>Sin servicio</b><span class="muted small">${n}</span></div>`;
+      return head + gs.map((f) => `
+      <a class="item" href="#/ficha/${f.id}"><span class="t">${s ? '' : fechaCorta(f.creado).slice(0, 5) + '<br>'}${hora(f.creado)}</span>
+      <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')} · ${esc(f.condicion || '')}${f.agente && f.agente !== cfg.placa ? ' · ' + esc(f.agente) : ''}</span></span>
+      ${faltan(f).length ? '<span class="code warn">Falta</span>' : ''}</a>`).join('');
+    }).join('') || '<div class="empty">Sin resultados</div>';
   };
   document.getElementById('q').addEventListener('input', (e) => render(e.target.value));
   render('');
