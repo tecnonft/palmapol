@@ -274,8 +274,67 @@ function campoNumerado(lines, num) {
 }
 const limpiaNombre = (s) => (s || '').replace(/[0-9]+/g, '').replace(/\s+/g, ' ').trim();
 
+// ---------- Hoja de denuncia (Policía Nacional / comisaría): texto en prosa ----------
+// Ej. (datos ficticios): "...con domicilio en Calle Ejemplo, Nº 1, de Palma De Mallorca, teléfono 600000000.
+//       ...TARJETA DE IDENTIDAD DE EXTRANJERO (ESPAÑOLA), nación Ejemplo, número Y0000000Z,
+//       expedido a nombre de Nombre APELLIDO, con fecha de nacimiento 01-01-2000, ... número de soporte E00000000."
+export function esDenuncia(text) {
+  return /RELACI[OÓ]N DE OBJETOS|L\s*\.?\s*E\s*\.?\s*CRIM|MANIFIESTA|DENUNCIA LOS HECHOS|CONSTE Y CERTIFICO|RESPONSABILIDAD PENAL/i.test(text || '');
+}
+const tit = (s) => (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+  .replace(/(^|[\s.])([a-záéíóúñüç])/g, (_, a, b) => a + b.toUpperCase());
+export function parseDenuncia(text) {
+  const raw = (text || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
+  const flat = raw.replace(/\n/g, ' ');            // una sola línea: la prosa cruza saltos
+  const out = { origen: 'denuncia', confianza: 'media', tipoDoc: 'Otro' };
+  const m = (re) => { const x = flat.match(re); return x ? x[1] : ''; };
+
+  // Nombre: "expedido a nombre de <Nombre Apellidos>"; si no, el nombre junto al número de documento.
+  let nombre = m(/expedid[oa] a nombre de\s+(.+?)\s*(?:,|\bcon\b|\bnacido\b|\bde nacionalidad\b)/i);
+  if (nombre) out.nombre = tit(nombre.replace(/\s{2,}/g, ' '));
+
+  // Documento: "número Y8105547Q" (NIE/TIE o DNI). Excluye el número de soporte.
+  const sinSoporte = flat.replace(/n[uú]mero de soporte\s+[A-Z0-9]+/ig, ' ');
+  const docs = (sinSoporte.match(/\b[XYZ]?\d{7,8}\s?[A-Z]\b/g) || []).map((x) => x.replace(/\s/g, ''));
+  const doc = docs.find((d) => /^[XYZ]/.test(d)) || docs.find(dniValido) || docs[0];
+  if (doc) { out.numDoc = doc; out.tipoDoc = /^[XYZ]/.test(doc) ? 'NIE/TIE' : 'DNI'; }
+  if (/TARJETA DE IDENTIDAD DE EXTRANJERO|TARJETA DE EXTRANJER|\bT\.?I\.?E\.?\b/i.test(flat)) out.tipoDoc = 'NIE/TIE';
+  else if (/PASAPORTE|PASSPORT/i.test(flat) && out.tipoDoc === 'Otro') out.tipoDoc = 'Pasaporte';
+
+  // Número de soporte (útil para el informe): visible en observaciones.
+  const sop = m(/n[uú]mero de soporte\s+([A-Z0-9]{6,})/i);
+  if (sop) { out.soporte = sop.toUpperCase(); out.observaciones = `Nº soporte: ${out.soporte}`; }
+
+  // Nacionalidad: "país de nacionalidad X", "nación X" o "nacionalidad X".
+  let nac = m(/pa[ií]s de nacionalidad\s+([A-Za-zÁÉÍÓÚÑ ]+?)(?:,|\.|\bnacid|\bn[uú]mero|$)/i)
+         || m(/\bnaci[oó]n\s+([A-Za-zÁÉÍÓÚÑ ]+?)(?:,|\.|\bn[uú]mero|$)/i)
+         || m(/nacionalidad\s+([A-Za-zÁÉÍÓÚÑ ]+?)(?:,|\.|\bnacid|$)/i);
+  if (nac) out.nacionalidad = tit(nac);
+
+  // Fecha de nacimiento: etiqueta explícita (no la de expedición ni caducidad).
+  const fn = flat.match(/fecha de nacimiento[:\s]*?(\d{2})[ .\/-]+(\d{2})[ .\/-]+(\d{4})/i);
+  if (fn) out.fechaNac = `${fn[1]}/${fn[2]}/${fn[3]}`;
+
+  // Domicilio: "con domicilio en <...>" hasta "teléfono"/punto. Es el del denunciante, NO el lugar de los hechos.
+  let dom = m(/con domicilio en\s+(.+?)(?:,?\s*tel[eé]fono|\.|$)/i);
+  if (dom) {
+    dom = dom.replace(/\s*\(illes balears\)/ig, '').replace(/\bN[ºo°]\b/g, 'Nº').replace(/\s{2,}/g, ' ').trim();
+    out.domicilio = tit(dom); out.domicilioOCR = true;
+  }
+
+  // Teléfono: "teléfono 641824362".
+  const tel = m(/tel[eé]fono[:\s]*(\+?\d[\d ]{6,})/i);
+  if (tel) out.telefono = tel.replace(/\s/g, '');
+
+  return out;
+}
+
 // Interpreta cualquier documento legible sin MRZ. Devuelve lo que encuentre, siempre con confianza baja.
 export function parseFront(text) {
+  if (esDenuncia(text)) {
+    const d = parseDenuncia(text);
+    if (d.numDoc || d.nombre || d.domicilio || d.telefono) return d;
+  }
   const T = text.toUpperCase().replace(/[|]/g, 'I');
   const lines = T.split('\n').map((l) => l.trim()).filter(Boolean);
   const out = { origen: 'ocr', confianza: 'baja' };
