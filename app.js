@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.5';
+const VERSION = '1.9.7';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -346,6 +346,36 @@ async function vTurno() {
 
 // ----- Nuevo servicio -----// ----- Nuevo servicio -----
 const VIAS = '(calle|c\\/|carrer|avenida|avinguda|avda\\.?|av\\.?|plaza|pla[çc]a|pl\\.?|paseo|passeig|pg\\.?|camino|cam[ií]|carretera|ctra\\.?|ronda|v[ií]a|traves[ií]a|pasaje|polígono|urbanización)';
+// Deduce un título corto del aviso ("ruidos..." -> "Molestia por ruidos"). Para no usar desplegable.
+const TITULOS = [
+  [/\bruido|molest|escánd|escand|m[úu]sica|cantan|grita|voces|altavoz|fiesta/i, 'Molestia por ruidos'],
+  [/\bbotell[óo]n|botellones/i, 'Botellón'],
+  [/\bpelea|reyerta|agres|ri[ñn]a|golpe|puñetazo|navaja/i, 'Pelea / agresión'],
+  [/\bviolencia de g[ée]nero|malos tratos|\bvg\b|maltrat/i, 'Violencia de género'],
+  [/\brobo|hurto|sustrac|cartera|tir[óo]n/i, 'Robo / hurto'],
+  [/\bda[ñn]os|vandal|pintada|grafit|rotura|rompe/i, 'Daños / vandalismo'],
+  [/\baccidente|colisi[óo]n|atropell|choque|siniestro/i, 'Accidente de tráfico'],
+  [/\bmal aparcad|estacion|doble fila|gr[úu]a|veh[íi]culo abandonad/i, 'Problema de tráfico / aparcamiento'],
+  [/\balcohol|borrach|ebrio|bebid/i, 'Alcohol en vía pública'],
+  [/\bdroga|trapicheo|menudeo|cogoll|porro/i, 'Consumo / venta de drogas'],
+  [/\bventa ambulante|top manta|manter/i, 'Venta ambulante'],
+  [/\bsospechos|merodea|rondando|vigilan/i, 'Persona sospechosa'],
+  [/\bca[íi]da|desvanec|inconsciente|convuls|sanitaria|ambulancia|herid|desmay/i, 'Asistencia sanitaria'],
+  [/\bindigent|sin techo|sin hogar|durmiendo en|pernocta/i, 'Persona sin hogar'],
+  [/\bincendio|fuego|humo|quema/i, 'Incendio'],
+  [/\bokupa|ocupaci[óo]n|allanamiento/i, 'Ocupación de inmueble'],
+  [/\banimal|perro|gato|ladrid|suelto/i, 'Aviso por animal'],
+  [/\bidentific|filiaci|control de/i, 'Identificación'],
+];
+function tituloAviso(text) {
+  const low = (text || '').toLowerCase();
+  if (!low.trim()) return '';
+  for (const [re, tit] of TITULOS) if (re.test(low)) return tit;
+  // Si no, usa uno de los tipos que el usuario tenga configurados.
+  const t = cfg.tipos.find((x) => low.includes(x.toLowerCase()))
+    || cfg.tipos.find((x) => { const w = x.toLowerCase().split(' ')[0]; return w.length > 4 && low.includes(w); });
+  return t || '';
+}
 function parseAviso(text) {
   const out = {};
   const t = text.trim();
@@ -371,8 +401,13 @@ function parseAviso(text) {
   if (!out.direccion) {
     const words = t.replace(/[,.;]/g, ' ').split(/\s+/).filter(Boolean);
     const stop = new Set(['ruidos', 'ruido', 'pelea', 'peleas', 'fiesta', 'fiestas', 'gitanos', 'molestias', 'molestia', 'alcohol', 'botellon', 'botellón', 'robo', 'hurto', 'accidente', 'discusion', 'discusión', 'venta', 'ambulante', 'persona', 'personas', 'sospechosa', 'sospechoso', 'aviso', 'requerimiento', 'control', 'en', 'por', 'un', 'una', 'hay', 'con', 'el', 'la', 'los', 'las', 'de', 'del', 'vía', 'via', 'publica', 'pública', 'gente', 'mucha', 'ruidosa', 'escandalo', 'escándalo', 'portal', 'piso', 'planta', 'escalera', 'esc', 'puerta', 'pta', 'bloque', 'bloc']);
+    // Al dictar rápido se dice primero la calle: coge el PRIMER número que tenga una palabra de calle justo antes
+    // (así "general riera 27 ruidos bar bola 9" da General Riera 27, no Bola 9).
     let numIdx = -1, numTok = '';
-    for (let i = words.length - 1; i >= 0; i--) { if (/^\d+[a-zA-Z]?$/.test(words[i])) { numIdx = i; numTok = words[i]; break; } }
+    for (let i = 1; i < words.length; i++) {
+      if (/^\d+[a-zA-Z]?$/.test(words[i]) && !stop.has(words[i - 1].toLowerCase())) { numIdx = i; numTok = words[i]; break; }
+    }
+    if (numIdx < 0) for (let i = 1; i < words.length; i++) { if (/^\d+[a-zA-Z]?$/.test(words[i])) { numIdx = i; numTok = words[i]; break; } }
     if (numIdx > 0) {
       const parts = [];
       for (let i = numIdx - 1; i >= 0 && parts.length < 3; i--) {
@@ -406,9 +441,8 @@ async function vNuevo() {
     <h1>Nuevo servicio</h1>
     <div class="field"><label for="aviso">Aviso (dicta con el micrófono del teclado)</label>
       <textarea id="aviso" placeholder="Ej.: Molestias por ruidos en calle Ejemplo 12, segundo A. Requirente la vecina del primero."></textarea></div>
-    <div class="field"><label for="tipo">Tipo de servicio</label>
-      <select id="tipo"><option value="">— Elegir —</option>${cfg.tipos.map((x) => `<option>${esc(x)}</option>`).join('')}<option value="__otro">Otro…</option></select></div>
-    <div class="field" id="otroBox" hidden><label for="otro">Otro tipo</label><input id="otro" placeholder="Escribe el tipo de servicio"></div>
+    <div class="field"><label>Título del servicio <span class="muted">(automático · podrás cambiarlo)</span></label>
+      <input id="titulo" autocomplete="off" placeholder="Se pone solo según lo que escribas (si no, «Servicio»)"></div>
     <div class="field"><label for="dir">Calle y número</label><input id="dir" autocomplete="off" placeholder="C/ ..., nº"><span class="hint" id="geoTxt" style="text-align:left;display:none"></span></div>
     <div class="grid2">
       <div class="field"><label for="inc">Nº incidencia</label><input id="inc" inputmode="numeric" placeholder="Opcional"></div>
@@ -424,9 +458,9 @@ async function vNuevo() {
   let pos = null;
   gps().then((p) => { pos = p; const el = document.getElementById('gpsTxt'); if (el) el.textContent = p ? `Guardada (±${p.acc} m)` : 'Sin GPS'; });
   const aviso = document.getElementById('aviso');
-  const tipo = document.getElementById('tipo');
+  const titulo = document.getElementById('titulo');
   const dir = document.getElementById('dir');
-  let tocadoTipo = false, tocadoDir = false, extraAuto = '';
+  let tocadoTitulo = false, tocadoDir = false, extraAuto = '';
   let geo = { estado: 'desconocido' }, geoTimer = null;
   const geoTxt = document.getElementById('geoTxt');
   function pintaGeo() {
@@ -445,11 +479,11 @@ async function vNuevo() {
       geo = r; pintaGeo();
     }, 700);
   }
-  tipo.addEventListener('change', () => { tocadoTipo = true; document.getElementById('otroBox').hidden = tipo.value !== '__otro'; });
+  titulo.addEventListener('input', () => { tocadoTitulo = true; });
   dir.addEventListener('input', () => { tocadoDir = true; compruebaDir(); });
   aviso.addEventListener('input', () => {
     const p = parseAviso(aviso.value);
-    if (p.tipo && !tocadoTipo) tipo.value = p.tipo;
+    if (!tocadoTitulo) { const tt = tituloAviso(aviso.value); if (tt) titulo.value = tt; }
     if (p.direccion && !tocadoDir) { dir.value = p.direccion; compruebaDir(); }
     if (p.extra) extraAuto = p.extra;
   });
@@ -460,14 +494,14 @@ async function vNuevo() {
   function crear(navegar) {
     const s = {
       id: uid(), creado: t0, actualizado: t0, agente: cfg.placa, turnoId: turnoActual ? turnoActual.id : null,
-      tipo: tipo.value === '__otro' ? document.getElementById('otro').value.trim() : tipo.value,
+      tipo: titulo.value.trim() || tituloAviso(aviso.value) || 'Servicio',
       direccion: dir.value.trim(),
       extra: extraAuto,
       incidencia: document.getElementById('inc').value.trim(),
       notas: aviso.value.trim() ? [{ t: t0, texto: aviso.value.trim(), agente: cfg.placa }] : [],
       gps: pos, codigo: '', resolucion: '', cerrado: false,
     };
-    if (!s.tipo && !s.direccion && !s.notas.length) { toast('Escribe al menos el aviso o la calle'); return; }
+    if (!s.direccion && !s.notas.length) { toast('Escribe al menos el aviso o la calle'); return; }
     if (navegar && geo.estado === 'palma' && geo.lat) { s.destLat = geo.lat; s.destLon = geo.lon; }
     // Guarda (sin esperar) y navega a la ficha del servicio ANTES de abrir Mapas, para que no se cancele.
     db.put('servicios', s).then(() => cloud('servicios', s));
@@ -735,7 +769,7 @@ async function vFicha(id) {
       <div class="grid2" style="grid-template-columns:1fr 1fr 2fr">
         <button class="btn lg" id="copiar">Copiar</button>
         <button class="btn lg" id="qrF" aria-label="Compartir con QR">QR</button>
-        <button class="btn lg primary" id="siguiente">Siguiente</button>
+        <button class="btn lg primary" id="siguiente">+ Otra filiación</button>
       </div>
     </div>
     ${f ? '<button class="btn danger" id="borrar">Eliminar esta ficha</button>' : ''}`;
@@ -958,7 +992,7 @@ async function vServicio(id) {
     cur.cerrado = !cur.cerrado; cur.cerradoEn = Date.now();
     await save();
     toast(cur.cerrado ? 'Servicio cerrado' : 'Servicio reabierto');
-    vServicio(id);
+    if (cur.cerrado) go('#/servicios'); else vServicio(id);
   };
   document.getElementById('borrarS').onclick = async () => {
     if (!confirm(`¿Eliminar el servicio? Sus ${fs.length} filiaciones quedarán sin servicio (no se borran).`)) return;
@@ -1323,7 +1357,20 @@ window.addEventListener('hashchange', () => { pendingRefresh = false; route(); }
   await loadCfg();
   persist();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const yaControlada = !!navigator.serviceWorker.controller;   // ¿la app ya estaba instalada?
+    let swRecargado = false;
+    const recargaUnaVez = () => { if (swRecargado || !yaControlada) return; swRecargado = true; location.reload(); };
+    // updateViaCache:'none' -> el navegador NUNCA sirve sw.js desde su caché: así detecta la versión nueva al momento.
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      try { reg.update(); } catch (e) { /* */ }
+      reg.addEventListener('updatefound', () => {
+        const sw = reg.installing;
+        if (!sw) return;
+        sw.addEventListener('statechange', () => { if (sw.state === 'activated') recargaUnaVez(); });
+      });
+    }).catch(() => {});
+    // Cuando el sw nuevo toma el control, recarga una sola vez (solo si ya estaba instalada) para ver la versión nueva.
+    navigator.serviceWorker.addEventListener('controllerchange', recargaUnaVez);
     navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.goto) go(e.data.goto); });
   }
   route();
