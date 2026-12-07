@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.7';
+const VERSION = '1.9.8';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -195,7 +195,8 @@ function fichaTexto(f) {
 async function servicioTexto(s) {
   const fs = (await filiaciones()).filter((f) => f.servicioId === s.id).sort((a, b) => a.creado - b.creado);
   const out = [`${hora(s.creado)} · ${s.tipo || 'Servicio'} · ${s.direccion || 'sin dirección'}${s.extra ? ' (' + s.extra + ')' : ''}`];
-  if (s.incidencia) out.push(`Incidencia: ${s.incidencia}`);
+  if (s.atestado) out.push(`Nº atestado: ${s.atestado}`);
+  else if (s.incidencia) out.push(`Incidencia: ${s.incidencia}`);
   if (s.notas && s.notas.length) {
     out.push('', 'Anotaciones:');
     s.notas.forEach((n) => out.push(`- ${hora(n.t)} ${n.texto}`));
@@ -204,7 +205,7 @@ async function servicioTexto(s) {
     out.push('', `Filiaciones (${fs.length}):`);
     fs.forEach((f, i) => out.push('', `${i + 1}. ${fichaTexto(f)}`));
   }
-  if (s.relato) out.push('', `Relato: ${s.relato}`);
+  if (s.relato) out.push('', `Informe de actuación: ${s.relato}`);
   if (s.codigo || s.resolucion) out.push('', `Resolución: ${[codeOf(s.codigo), s.resolucion].filter(Boolean).join(' — ')}`);
   return out.join('\n');
 }
@@ -444,10 +445,7 @@ async function vNuevo() {
     <div class="field"><label>Título del servicio <span class="muted">(automático · podrás cambiarlo)</span></label>
       <input id="titulo" autocomplete="off" placeholder="Se pone solo según lo que escribas (si no, «Servicio»)"></div>
     <div class="field"><label for="dir">Calle y número</label><input id="dir" autocomplete="off" placeholder="C/ ..., nº"><span class="hint" id="geoTxt" style="text-align:left;display:none"></span></div>
-    <div class="grid2">
-      <div class="field"><label for="inc">Nº incidencia</label><input id="inc" inputmode="numeric" placeholder="Opcional"></div>
-      <div class="field"><label>Ubicación</label><div class="muted" id="gpsTxt" style="min-height:46px;display:flex;align-items:center">Obteniendo GPS…</div></div>
-    </div>
+    <div class="field"><label>Ubicación (GPS)</label><div class="muted" id="gpsTxt" style="min-height:46px;display:flex;align-items:center">Obteniendo GPS…</div></div>
     <div class="sticky-bottom">
       <div class="grid2" style="grid-template-columns:1fr 2fr">
         <button class="btn lg" id="solo">Solo crear</button>
@@ -497,7 +495,7 @@ async function vNuevo() {
       tipo: titulo.value.trim() || tituloAviso(aviso.value) || 'Servicio',
       direccion: dir.value.trim(),
       extra: extraAuto,
-      incidencia: document.getElementById('inc').value.trim(),
+      atestado: '',
       notas: aviso.value.trim() ? [{ t: t0, texto: aviso.value.trim(), agente: cfg.placa }] : [],
       gps: pos, codigo: '', resolucion: '', cerrado: false,
     };
@@ -917,6 +915,34 @@ async function vFicha(id) {
   if (!f) document.getElementById('f_nombre').focus();
 }
 
+// Hoja para elegir el código de resolución al cerrar. cb recibe el código elegido, '' (sin código) o null (cancelar).
+function pedirCodigo(codigos, cb) {
+  const ov = document.createElement('div');
+  ov.className = 'sheet-ov';
+  ov.innerHTML = `<div class="sheet"><div class="sheet-h">Elige el código de resolución</div>
+    ${codigos.map((c) => `<button class="sheet-item" data-c="${esc(c)}">${esc(c)}</button>`).join('')}
+    <button class="sheet-item sin">Cerrar sin código</button>
+    <button class="sheet-item cancel">Cancelar</button></div>`;
+  document.body.appendChild(ov);
+  const fin = (val) => { ov.remove(); cb(val); };
+  ov.addEventListener('click', (e) => { if (e.target === ov) fin(null); });
+  ov.querySelectorAll('[data-c]').forEach((b) => { b.onclick = () => fin(b.dataset.c); });
+  ov.querySelector('.sin').onclick = () => fin('');
+  ov.querySelector('.cancel').onclick = () => fin(null);
+}
+
+// Redimensiona una foto a dataURL (para foto del servicio y de la comparecencia). Nunca sale del móvil salvo por la sync cifrada.
+async function fotoResize(file, maxSide = 1100, q = 0.7) {
+  const img = await createImageBitmap(file);
+  const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const url = c.toDataURL('image/jpeg', q);
+  if (img.close) img.close();
+  return url;
+}
+
 // ----- Servicio -----
 async function vServicio(id) {
   setTabs('servicios');
@@ -942,22 +968,24 @@ async function vServicio(id) {
       ${fs.map((f) => `<a class="item" href="#/ficha/${f.id}"><span class="t">${hora(f.creado)}</span>
         <span class="main"><b>${esc(f.nombre || 'Sin nombre')}</b><span class="muted small">${esc(f.condicion || '')} · ${esc(f.tipoDoc || '')} ${esc(f.numDoc || '')}${f.agente && f.agente !== cfg.placa ? ' · ' + esc(f.agente) : ''}</span></span>
         ${faltan(f).length ? '<span class="code warn">Falta</span>' : ''}</a>`).join('')}
-      <div class="grid2"><a class="btn ghost" href="#/scan">+ Escanear</a><a class="btn ghost" href="#/ficha/nueva">+ A mano</a></div>
+      <div class="grid2"><a class="btn ghost" href="#/scan">+ Escanear documento</a><a class="btn ghost" href="#/ficha/nueva">+ A mano</a></div>
     </div>
+    <h2>Foto del servicio</h2>
+    <div id="servFotoBox">${s.foto ? `<div class="fotoWrap"><img src="${s.foto}" class="fotoThumb" alt="foto del servicio"><button class="clearx" id="servFotoDel" type="button" aria-label="Quitar foto">✕</button></div>` : '<label class="btn ghost" style="justify-content:flex-start">+ Añadir foto del servicio<input id="servFotoIn" type="file" accept="image/*" capture="environment" hidden></label>'}</div>
     <h2>Anotaciones</h2>
     <div class="card" style="gap:6px">
       ${(s.notas || []).map((n, i) => `<div class="row between" style="align-items:flex-start"><span style="font-size:14px;line-height:1.4"><span class="muted">${hora(n.t)}${n.agente ? ' · ' + esc(n.agente) : ''}</span> ${esc(n.texto)}</span><button class="back" data-delnota="${i}" aria-label="Borrar anotación" style="padding:0 4px;color:var(--muted)">✕</button></div>`).join('') || '<span class="muted">Sin anotaciones</span>'}
       <div class="row"><input id="nota" placeholder="Añadir anotación (puedes dictar)"><button class="btn" id="addNota">Añadir</button></div>
     </div>
-    <div class="grid2">
-      <div class="field"><label for="s_inc">Nº incidencia</label><input id="s_inc" value="${esc(s.incidencia)}" inputmode="numeric"></div>
-      <div class="field"><label>&nbsp;</label><span class="muted" style="min-height:46px;display:flex;align-items:center">${fs.length} personas</span></div>
-    </div>
     <div class="field"><label for="s_codigo">Código de resolución</label>
       <select id="s_codigo"><option value="">— Elegir código —</option>${codigos.map((c) => `<option ${c === s.codigo ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
-    <div class="field"><label for="s_res">Detalle de la resolución</label><input id="s_res" value="${esc(s.resolucion)}" placeholder="Ej.: se requiere a los moradores, cesan las molestias"></div>
-    <div class="field"><label for="s_relato">Relato · qué pasó (para el informe 90.30 / 90.50)</label><textarea id="s_relato" rows="4" placeholder="Describe lo ocurrido, actuaciones e indicaciones para redactar el informe después">${esc(s.relato || '')}</textarea></div>
-    <button class="btn lg" id="qrS">Compartir con mi compañero (QR)</button>
+    <div class="field"><label for="s_relato">Informe de actuación <span class="muted" style="text-transform:none;letter-spacing:0">(para el 90.30 o 90.50 si procede)</span></label><textarea id="s_relato" rows="4" placeholder="Describe lo ocurrido, actuaciones e indicaciones para el informe">${esc(s.relato || '')}</textarea></div>
+    <details class="atestado"${(s.atestado || s.fotoAtestado) ? ' open' : ''}>
+      <summary>Atestado y comparecencia <span class="muted" style="text-transform:none;letter-spacing:0">(solo si hay 90.50 o 90.60)</span></summary>
+      <div class="field" style="margin-top:8px"><label for="s_atestado">Número de atestado</label><input id="s_atestado" value="${esc(s.atestado || '')}" placeholder="Nº de atestado (para consultarlo meses después)"></div>
+      <label class="lbl">Foto de la comparecencia (sala de atestados)</label>
+      <div id="atesFotoBox">${s.fotoAtestado ? `<div class="fotoWrap"><img src="${s.fotoAtestado}" class="fotoThumb" alt="comparecencia"><button class="clearx" id="atesFotoDel" type="button" aria-label="Quitar foto">✕</button></div>` : '<label class="btn ghost" style="justify-content:flex-start">+ Añadir foto de la comparecencia<input id="atesFotoIn" type="file" accept="image/*" capture="environment" hidden></label>'}</div>
+    </details>
     <div class="sticky-bottom"><div class="grid2">
       <button class="btn lg" id="copiarS">Copiar servicio</button>
       <button class="btn lg ${s.cerrado ? '' : 'primary'}" id="cerrar">${s.cerrado ? 'Reabrir' : 'Cerrar servicio'}</button>
@@ -972,8 +1000,31 @@ async function vServicio(id) {
     if (key === 'direccion') document.getElementById('irBtn').href = mapsUrl(cur);
     clearTimeout(timer); timer = setTimeout(save, 300);
   });
-  bind('s_tipo', 'tipo'); bind('s_direccion', 'direccion'); bind('s_inc', 'incidencia'); bind('s_res', 'resolucion');
+  bind('s_tipo', 'tipo'); bind('s_direccion', 'direccion'); bind('s_atestado', 'atestado');
   bind('s_codigo', 'codigo', 'change'); bind('s_relato', 'relato');
+  // Fotos del servicio y de la comparecencia (se guardan en el móvil y se sincronizan cifradas).
+  const bindFotoServ = (boxId, inId, delId, campo, maxSide) => {
+    const inp = document.getElementById(inId);
+    if (inp) inp.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0]; if (!file) return;
+      try {
+        cur[campo] = await fotoResize(file, maxSide, 0.7);
+        await save();
+        const box = document.getElementById(boxId);
+        box.innerHTML = `<div class="fotoWrap"><img src="${cur[campo]}" class="fotoThumb" alt="foto"><button class="clearx" id="${delId}" type="button" aria-label="Quitar foto">✕</button></div>`;
+        bindFotoServ(boxId, inId, delId, campo, maxSide);
+      } catch (err) { alert('No he podido usar esa foto'); }
+    });
+    const del = document.getElementById(delId);
+    if (del) del.onclick = async () => {
+      cur[campo] = ''; await save();
+      const box = document.getElementById(boxId);
+      box.innerHTML = `<label class="btn ghost" style="justify-content:flex-start">+ Añadir foto<input id="${inId}" type="file" accept="image/*" capture="environment" hidden></label>`;
+      bindFotoServ(boxId, inId, delId, campo, maxSide);
+    };
+  };
+  bindFotoServ('servFotoBox', 'servFotoIn', 'servFotoDel', 'foto', 1100);
+  bindFotoServ('atesFotoBox', 'atesFotoIn', 'atesFotoDel', 'fotoAtestado', 1500);
   document.getElementById('addNota').onclick = async () => {
     const el = document.getElementById('nota');
     if (!el.value.trim()) return;
@@ -986,13 +1037,24 @@ async function vServicio(id) {
     await save(); vServicio(id);
   }));
   document.getElementById('copiarS').onclick = async () => copy(await servicioTexto(cur));
-  document.getElementById('qrS').onclick = async () => { clearTimeout(timer); await save(); showQr('Compartir servicio', { servicio: cur, filiaciones: fs }); };
-  document.getElementById('cerrar').onclick = async () => {
-    if (!cur.cerrado && !cur.codigo && !confirm('No has elegido código de resolución. ¿Cerrar igualmente?')) return;
-    cur.cerrado = !cur.cerrado; cur.cerradoEn = Date.now();
+  async function cerrarYsalir() {
+    cur.cerrado = true; cur.cerradoEn = Date.now();
     await save();
-    toast(cur.cerrado ? 'Servicio cerrado' : 'Servicio reabierto');
-    if (cur.cerrado) go('#/servicios'); else vServicio(id);
+    toast('Servicio cerrado');
+    go('#/servicios');
+  }
+  document.getElementById('cerrar').onclick = async () => {
+    if (cur.cerrado) { // reabrir
+      cur.cerrado = false; cur.cerradoEn = Date.now();
+      await save(); toast('Servicio reabierto'); vServicio(id); return;
+    }
+    // Si no hay código, abre al momento el selector de resolución (en vez de un aviso).
+    if (!cur.codigo) { pedirCodigo(codigos, (elegido) => {
+      if (elegido === null) return;   // canceló: no se cierra
+      if (elegido) { cur.codigo = elegido; const sel = document.getElementById('s_codigo'); if (sel) sel.value = elegido; }
+      cerrarYsalir();
+    }); return; }
+    cerrarYsalir();
   };
   document.getElementById('borrarS').onclick = async () => {
     if (!confirm(`¿Eliminar el servicio? Sus ${fs.length} filiaciones quedarán sin servicio (no se borran).`)) return;
@@ -1007,17 +1069,52 @@ async function vServicios() {
   setTabs('servicios');
   const ss = await servicios();
   const fs = await filiaciones();
+  const ts = await turnos();
+  const activo = await turnoActivo();
   const count = (id) => fs.filter((f) => f.servicioId === id).length;
-  let lastDay = '';
+  const tById = new Map(ts.map((t) => [t.id, t]));
+
+  // Agrupa por TURNO de trabajo (no por día natural): así un turno de noche que cruza medianoche va junto.
+  const porTurno = new Map();
+  const sinTurno = [];
+  for (const s of ss) {
+    if (s.turnoId && tById.has(s.turnoId)) {
+      if (!porTurno.has(s.turnoId)) porTurno.set(s.turnoId, []);
+      porTurno.get(s.turnoId).push(s);
+    } else sinTurno.push(s);
+  }
+  const itemHtml = (s) => `<a class="item" href="#/servicio/${s.id}"><span class="t">${hora(s.creado)}</span>
+      <span class="main"><b>${esc(s.tipo || 'Servicio')}</b><span class="muted small">${esc(s.direccion || 'Sin dirección')} · ${count(s.id)} pers.</span></span>
+      <span class="code ${s.codigo ? '' : 'warn'}">${s.codigo ? esc(codeOf(s.codigo)) : (s.cerrado ? 'Sin código' : 'Abierto')}</span></a>`;
+  const turnoHead = (t, n) => {
+    const ini = `${fechaCorta(t.inicio).slice(0, 5)} ${hora(t.inicio)}`;
+    const fin = t.cerrado && t.fin ? ` → ${hora(t.fin)}` : '';
+    const extra = [t.unidad, t.vehiculo].filter(Boolean).join(' · ');
+    const curso = activo && t.id === activo.id ? ' · <span style="color:var(--ok-text)">en curso</span>' : '';
+    return `Turno ${ini}${fin}${extra ? ' · ' + extra : ''} · ${n} serv.${curso}`;
+  };
+
+  // Orden: turno en curso primero, luego el resto por fecha desc, y al final "Sin turno".
+  const ids = ts.filter((t) => porTurno.has(t.id)).map((t) => t.id);
+  if (activo && porTurno.has(activo.id)) { const i = ids.indexOf(activo.id); if (i > 0) { ids.splice(i, 1); ids.unshift(activo.id); } }
+  const grupos = ids.map((tid) => ({ head: turnoHead(tById.get(tid), porTurno.get(tid).length), items: porTurno.get(tid), open: !!(activo && tid === activo.id) }));
+  if (sinTurno.length) grupos.push({ head: `Sin turno · ${sinTurno.length} serv.`, items: sinTurno, open: false });
+  if (grupos.length && !grupos.some((g) => g.open)) grupos[0].open = true;   // si no hay turno en curso, abre el más reciente
+
+  const agrupado = `${grupos.map((g) => `<details class="turno"${g.open ? ' open' : ''}><summary>${g.head}</summary>
+      <div class="list">${g.items.map(itemHtml).join('')}</div></details>`).join('') || '<div class="empty">Todavía no hay servicios</div>'}`;
+
   $app.innerHTML = `<div class="row between"><h1>Servicios</h1><a class="btn orange" href="#/nuevo">+ Nuevo</a></div>
-    <div class="list">${ss.map((s) => {
-      const day = fechaCorta(s.creado);
-      const head = day !== lastDay ? `<h2>${day}</h2>` : '';
-      lastDay = day;
-      return `${head}<a class="item" href="#/servicio/${s.id}"><span class="t">${hora(s.creado)}</span>
-        <span class="main"><b>${esc(s.tipo || 'Servicio')}</b><span class="muted small">${esc(s.direccion || 'Sin dirección')} · ${count(s.id)} pers.</span></span>
-        <span class="code ${s.codigo ? '' : 'warn'}">${s.codigo ? esc(codeOf(s.codigo)) : (s.cerrado ? 'Sin código' : 'Abierto')}</span></a>`;
-    }).join('') || '<div class="empty">Todavía no hay servicios</div>'}</div>`;
+    <input id="qs" type="search" placeholder="Buscar por título, calle o nº de atestado" autocomplete="off">
+    <div id="sres">${agrupado}</div>`;
+  const norm = (v) => (v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  document.getElementById('qs').addEventListener('input', (e) => {
+    const qq = norm(e.target.value.trim());
+    const cont = document.getElementById('sres');
+    if (!qq) { cont.innerHTML = agrupado; return; }
+    const match = ss.filter((s) => [s.tipo, s.direccion, s.atestado].some((v) => norm(v).includes(qq))).slice(0, 200);
+    cont.innerHTML = `<div class="list">${match.map(itemHtml).join('') || '<div class="empty">Sin resultados</div>'}</div>`;
+  });
 }
 
 async function vPersonas() {
@@ -1029,7 +1126,7 @@ async function vPersonas() {
   const sTitulo = (s) => `${s.direccion || 'Sin dirección'} (${s.tipo || 'Servicio'})`;
   $app.innerHTML = `<h1>Personas</h1>
     <span class="muted small">Todas las filiaciones agrupadas por servicio (tuyas y de tu equipo si está conectado). Toca una para ver o editar.</span>
-    <input id="q" type="search" placeholder="Buscar por nombre, documento o calle" autocomplete="off">
+    <input id="q" type="search" placeholder="Buscar por nombre, documento, calle o atestado" autocomplete="off">
     <div class="list" id="res"></div>`;
   const render = (q) => {
     const norm = (v) => (v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); // "aragon" encuentra "Aragón"
@@ -1038,7 +1135,7 @@ async function vPersonas() {
     const list = fs.filter((f) => {
       if (!qq) return true;
       const s = byId.get(f.servicioId);
-      return has(f.nombre) || has(f.numDoc) || (s && (has(s.direccion) || has(s.tipo)));
+      return has(f.nombre) || has(f.numDoc) || (s && (has(s.direccion) || has(s.tipo) || has(s.atestado)));
     }).slice(0, 200);
     // Agrupar por servicio; el grupo con la filiación más reciente va primero (fs ya viene del más nuevo al más viejo).
     const grupos = new Map();
@@ -1158,6 +1255,7 @@ async function vAjustes() {
       <button class="btn danger" id="borrarViejo">Borrar datos de más de 30 días</button>
       <button class="btn danger" id="borrarTodo">Borrar todos los datos</button>
     </div>
+    <button class="btn" id="buscarAct" style="margin-top:4px">Buscar actualización</button>
     <span class="muted small" style="text-align:center">PalmaPOL v${VERSION} · funciona sin conexión</span>`;
   const lines = (id) => document.getElementById(id).value.split('\n').map((x) => x.trim()).filter(Boolean);
   document.getElementById('guardarA').onclick = async () => {
@@ -1210,6 +1308,17 @@ async function vAjustes() {
   });
   const hdrDel = document.getElementById('a_headerQuitar');
   if (hdrDel) hdrDel.onclick = async () => { cfg.headerImg = ''; await saveCfg(); pushAjustesCompartidos(); toast('Imagen quitada'); vAjustes(); };
+
+  const btnAct = document.getElementById('buscarAct');
+  if (btnAct) btnAct.onclick = async () => {
+    toast('Buscando actualización…');
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) await reg.update();
+      // da un momento a que instale y luego recarga para aplicar lo nuevo
+      setTimeout(() => location.reload(), 1500);
+    } catch (e) { location.reload(); }
+  };
 
   document.getElementById('exp').onclick = async () => {
     const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
