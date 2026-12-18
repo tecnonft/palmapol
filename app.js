@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.9';
+const VERSION = '1.9.10';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -1428,7 +1428,7 @@ async function vAjustes() {
   };
 
   document.getElementById('exp').onclick = async () => {
-    const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), cfg };
+    const data = { app: 'PalmaPOL', v: VERSION, fecha: new Date().toISOString(), servicios: await db.all('servicios'), filiaciones: await db.all('filiaciones'), turnos: await db.all('turnos'), cfg };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const file = new File([blob], `palmapol-copia-${fechaCorta(Date.now()).replace(/\//g, '-')}.json`, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { /* cancelado */ } }
@@ -1439,9 +1439,18 @@ async function vAjustes() {
     try {
       const data = JSON.parse(await file.text());
       if (data.app !== 'PalmaPOL') throw new Error('archivo');
-      if (!confirm(`¿Añadir ${data.servicios.length} servicios y ${data.filiaciones.length} filiaciones de la copia?`)) return;
+      const ts = Array.isArray(data.turnos) ? data.turnos : [];
+      const conAjustes = !!(data.cfg && typeof data.cfg === 'object');
+      if (!confirm(`¿Añadir ${data.servicios.length} servicios, ${data.filiaciones.length} filiaciones y ${ts.length} turnos de la copia${conAjustes ? ' y recuperar los ajustes que tenías (placa, unidades, códigos, código de equipo…)' : ''}?`)) return;
       for (const s of data.servicios) await db.put('servicios', s);
       for (const f of data.filiaciones) await db.put('filiaciones', f);
+      for (const t of ts) await db.put('turnos', t);
+      if (conAjustes) {
+        cfg = { ...DEFAULTS, ...data.cfg };
+        await saveCfg();
+        toast('Copia restaurada'); setTimeout(() => location.reload(), 900);   // recarga para conectar el equipo con los ajustes recuperados
+        return;
+      }
       toast('Copia restaurada'); vAjustes();
     } catch (err) { alert('Ese archivo no es una copia de PalmaPOL'); }
   };
