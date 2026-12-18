@@ -5,7 +5,7 @@ import * as share from './share.js';
 import * as sync from './sync.js';
 import * as push from './push.js';
 
-const VERSION = '1.9.8';
+const VERSION = '1.9.9';
 const $app = document.getElementById('app');
 
 // ---------- Ajustes por defecto (editables en Ajustes) ----------
@@ -217,6 +217,7 @@ function setTabs(tab, show = true) {
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
 }
 
+let homeTimer = null;
 async function vHome() {
   setTabs('home');
   const act = await servicioActivo();
@@ -237,6 +238,12 @@ async function vHome() {
         <span class="pill ok"><span class="dot"></span>En turno</span>
       </a>`
     : `<a class="big" href="#/turno" style="background:#1A1F26;min-height:72px"><svg viewBox="0 0 24 24" aria-hidden="true" style="stroke:var(--blue-soft)"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg><div><b style="font-size:19px">INICIAR TURNO</b><span style="color:var(--muted)">Unidad y compañero · agrupa los servicios</span></div></a>`}
+    ${turno && turno.ordenes && turno.ordenes.length ? `
+      <div class="card" style="gap:0" id="ordHome">
+        <a class="row between" href="#/turno" style="padding-bottom:4px"><b style="font-size:15px">Órdenes de servicio</b>
+          <span class="muted small">${turno.ordenes.filter((o) => o.hecha).length}/${turno.ordenes.length} hechas ›</span></a>
+        ${ordenaOrdenes(turno.ordenes, turno.inicio).map((o) => ordenFila(o, turno.inicio, true, false)).join('')}
+      </div>` : ''}
     <a class="big orange" href="#/nuevo">${ICON.pin}<div><b>NUEVO SERVICIO</b><span>Aviso de emisora · calle y navegar</span></div></a>
     <a class="big blue" href="#/scan">${ICON.scan}<div><b>NUEVA FILIACIÓN</b><span>Abre la cámara al momento</span></div></a>
     <div class="grid2">
@@ -257,7 +264,92 @@ async function vHome() {
       <span class="row" style="font-weight:700">${ICON.doc.replace('<svg', '<svg width="22" height="22" fill="none" stroke="#93B4F8" stroke-width="1.8"')} Hoja de fin de turno</span>
       <span class="muted">${hoy.length} servicios</span>
     </a>`;
+  $app.querySelectorAll('#ordHome [data-hecha]').forEach((b) => { b.onclick = async () => {
+    const o = turno.ordenes.find((x) => x.id === b.dataset.hecha);
+    if (!o) return;
+    o.hecha = !o.hecha; turno.actualizado = Date.now();
+    await db.put('turnos', turno); cloud('turnos', turno);
+    vHome();
+  }; });
+  // Con órdenes en pantalla, repinta cada minuto para que «Ahora» y «Pronto» vayan con la hora.
+  clearInterval(homeTimer);
+  if (turno && turno.ordenes && turno.ordenes.length) {
+    homeTimer = setInterval(() => {
+      const h = location.hash.replace(/^#\/?/, '');
+      if (h !== '') { clearInterval(homeTimer); return; }
+      if (document.visibilityState === 'visible') liveRefresh();
+    }, 60e3);
+  }
   ocr.warmUp();
+}
+
+// ----- Órdenes de servicio del turno (ej.: punto presencial en Plaza España de 03:00 a 05:00) -----
+const minDe = (hhmm) => { const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || ''); return m ? +m[1] * 60 + +m[2] : null; };
+// Franja real de la orden: un turno de noche que empieza a las 22:00 pone las 03:00 en el día siguiente.
+function ordenFranja(o, inicio) {
+  const d = minDe(o.desde);
+  if (d === null) return null;
+  const dia = new Date(inicio); dia.setHours(0, 0, 0, 0);
+  let ini = dia.getTime() + d * 60e3;
+  if (ini < inicio - 3 * 3600e3) ini += 86400e3;
+  const h = minDe(o.hasta);
+  const fin = h === null ? ini + 15 * 60e3 : ini + (((h - d + 1440) % 1440) || 1440) * 60e3;
+  return { ini, fin };
+}
+function ordenEstado(o, inicio, now = Date.now()) {
+  if (o.hecha) return 'hecha';
+  const f = ordenFranja(o, inicio);
+  if (!f) return '';
+  if (now < f.ini) return f.ini - now <= 30 * 60e3 ? 'pronto' : '';
+  return now < f.fin ? 'ahora' : 'pasada';
+}
+const ordenHoras = (o) => (o.desde ? (o.hasta ? `${o.desde}–${o.hasta}` : `${o.desde}`) : 'Sin hora');
+const ordenaOrdenes = (ordenes, inicio) => [...(ordenes || [])].sort((a, b) => {
+  const fa = ordenFranja(a, inicio), fb = ordenFranja(b, inicio);
+  return (fa ? fa.ini : 9e15) - (fb ? fb.ini : 9e15);
+});
+const ORDEN_PILL = { ahora: '<span class="pill ok"><span class="dot"></span>Ahora</span>', pronto: '<span class="pill warn">Pronto</span>' };
+// Fila de una orden. conCheck: botón para marcarla como hecha.
+const ordenFila = (o, inicio, conCheck, conBorrar) => {
+  const est = ordenEstado(o, inicio);
+  return `<div class="orden ${est}">
+    ${conCheck ? `<button class="ord-check" data-hecha="${o.id}" aria-label="${o.hecha ? 'Marcar como pendiente' : 'Marcar como hecha'}">${o.hecha ? '✓' : ''}</button>` : ''}
+    <span class="ord-h">${ordenHoras(o)}</span><span class="ord-t">${esc(o.texto)}</span>${ORDEN_PILL[est] || ''}
+    ${conBorrar ? `<button class="back" data-delord="${o.id}" aria-label="Quitar orden" style="padding:0 4px;color:var(--muted)">✕</button>` : ''}</div>`;
+};
+// Lista editable + fila para añadir. Devuelve recoge(): añade lo que esté escrito sin pulsar «Añadir».
+function editorOrdenes(box, ordenes, inicio, onChange, conCheck) {
+  const leer = () => {
+    const txt = document.getElementById('ordTxt').value.trim();
+    if (!txt) return null;
+    return { id: uid(), texto: txt, desde: document.getElementById('ordDesde').value, hasta: document.getElementById('ordHasta').value, hecha: false };
+  };
+  const pinta = () => {
+    box.innerHTML = `${ordenaOrdenes(ordenes, inicio()).map((o) => ordenFila(o, inicio(), conCheck, true)).join('') || '<span class="muted small">Sin órdenes todavía</span>'}
+      <div class="ord-add">
+        <input id="ordTxt" placeholder="Ej.: Punto presencial Plaza España" autocomplete="off">
+        <div class="grid2">
+          <div class="field"><label for="ordDesde">Desde</label><input id="ordDesde" type="time"></div>
+          <div class="field"><label for="ordHasta">Hasta</label><input id="ordHasta" type="time"></div>
+        </div>
+        <button class="btn ghost" id="ordAdd" type="button">+ Añadir orden</button>
+      </div>`;
+    document.getElementById('ordAdd').onclick = () => {
+      const o = leer();
+      if (!o) { toast('Escribe la orden'); document.getElementById('ordTxt').focus(); return; }
+      ordenes.push(o); pinta(); onChange();
+    };
+    box.querySelectorAll('[data-delord]').forEach((b) => { b.onclick = () => {
+      const i = ordenes.findIndex((o) => o.id === b.dataset.delord);
+      if (i >= 0 && confirm(`¿Quitar la orden «${ordenes[i].texto}»?`)) { ordenes.splice(i, 1); pinta(); onChange(); }
+    }; });
+    box.querySelectorAll('[data-hecha]').forEach((b) => { b.onclick = () => {
+      const o = ordenes.find((x) => x.id === b.dataset.hecha);
+      if (o) { o.hecha = !o.hecha; pinta(); onChange(); }
+    }; });
+  };
+  pinta();
+  return () => { const o = leer(); if (o) ordenes.push(o); };
 }
 
 // ----- Turno -----
@@ -299,9 +391,15 @@ async function vTurno() {
         ${fila('INICIO', `${fechaCorta(t.inicio)} · ${hora(t.inicio)}`)}
         ${fila('SERVICIOS', String(ss.length))}
       </div>
+      <h2>Órdenes de servicio</h2>
+      <div class="card" id="ordBox" style="gap:0"></div>
       <a class="btn lg primary" href="#/fin">Ver hoja de fin de turno</a>
       <button class="btn lg" id="cerrarT">Finalizar turno</button>
       <span class="muted small" style="text-align:center">Al finalizar, los próximos servicios empezarán un turno nuevo. Nada se borra.</span>`;
+    t.ordenes = t.ordenes || [];
+    editorOrdenes(document.getElementById('ordBox'), t.ordenes, () => t.inicio, async () => {
+      t.actualizado = Date.now(); await db.put('turnos', t); cloud('turnos', t);
+    }, true);
     document.getElementById('cerrarT').onclick = async () => {
       if (!confirm('¿Finalizar el turno? Los servicios siguientes irán a un turno nuevo.')) return;
       t.cerrado = true; t.fin = Date.now(); t.actualizado = Date.now();
@@ -322,7 +420,12 @@ async function vTurno() {
     </div>
     <div class="field"><label for="t_veh">Vehículo (matrícula)</label>${cfg.vehiculos.length ? selectLista('t_veh', cfg.vehiculos, cfg.ultimoVehiculo, '➕ Añadir matrícula…') : '<select id="t_veh"><option value="">— Sin vehículo —</option><option value="__add">➕ Añadir matrícula…</option></select>'}</div>
     <div class="field"><label for="t_horas">Duración del turno (horas)</label><input id="t_horas" type="number" min="1" max="24" value="${cfg.horasTurno || 10}"></div>
+    <h2>Órdenes de servicio</h2>
+    <span class="muted small">Opcional. Ej.: punto presencial en Plaza España de 03:00 a 05:00. Podrás añadir más durante el turno.</span>
+    <div class="card" id="ordBox" style="gap:0"></div>
     <div class="sticky-bottom"><button class="btn lg primary" id="empezar">EMPEZAR TURNO</button></div>`;
+  const ordenes = [];
+  const recogeOrden = editorOrdenes(document.getElementById('ordBox'), ordenes, () => Date.now(), () => {}, false);
   document.getElementById('t_unidad').dataset.add = '➕ Añadir unidad…';
   document.getElementById('t_oficial').dataset.add = '➕ Añadir oficial…';
   document.getElementById('t_veh').dataset.add = '➕ Añadir matrícula…';
@@ -339,7 +442,8 @@ async function vTurno() {
     if (cfg.companero && !cfg.companeros.includes(cfg.companero)) cfg.companeros.unshift(cfg.companero);
     cfg.horasTurno = Math.max(1, +document.getElementById('t_horas').value || 10);
     await saveCfg(); pushAjustesCompartidos();
-    const turno = { id: uid(), inicio: Date.now(), actualizado: Date.now(), cerrado: false, unidad: cfg.ultimaUnidad, oficial: cfg.ultimoOficial, vehiculo: cfg.ultimoVehiculo, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno };
+    recogeOrden();   // una orden escrita sin pulsar «Añadir» también se guarda
+    const turno = { id: uid(), inicio: Date.now(), actualizado: Date.now(), cerrado: false, unidad: cfg.ultimaUnidad, oficial: cfg.ultimoOficial, vehiculo: cfg.ultimoVehiculo, agente: cfg.placa, companero: cfg.companero, horas: cfg.horasTurno, ordenes };
     await db.put('turnos', turno); cloud('turnos', turno);
     toast('Turno iniciado'); go('#/');
   };
@@ -1181,7 +1285,9 @@ async function vFin() {
   }
   const fs = await filiaciones();
   const n = (id) => fs.filter((f) => f.servicioId === id).length;
-  const texto = [cab, ''].concat(ss.map((s) => `${hora(s.creado)} · ${s.direccion || 'Sin dirección'} · ${s.tipo || 'Servicio'} · ${codeOf(s.codigo) || 'SIN CÓDIGO'}${s.resolucion ? ' — ' + s.resolucion : ''}`)).join('\n');
+  const ords = turnoSel ? ordenaOrdenes(turnoSel.ordenes, turnoSel.inicio) : [];
+  const ordsTxt = ords.length ? ['Órdenes de servicio:', ...ords.map((o) => `- ${ordenHoras(o)} · ${o.texto}${o.hecha ? ' (hecha)' : ''}`), ''] : [];
+  const texto = [cab, '', ...ordsTxt].concat(ss.map((s) => `${hora(s.creado)} · ${s.direccion || 'Sin dirección'} · ${s.tipo || 'Servicio'} · ${codeOf(s.codigo) || 'SIN CÓDIGO'}${s.resolucion ? ' — ' + s.resolucion : ''}`)).join('\n');
   const selector = todosT.length
     ? `<select id="selTurno" style="width:auto;min-height:38px;font-size:13px;max-width:60%">${todosT.slice(0, 20).map((t) => `<option value="${t.id}" ${turnoSel && t.id === turnoSel.id ? 'selected' : ''}>${esc(t.unidad || 'Turno')} · ${fechaCorta(t.inicio).slice(0, 5)} ${hora(t.inicio)}</option>`).join('')}</select>`
     : `<select id="horas" style="width:auto;min-height:38px;font-size:13px">${[8, 10, 12, 24].map((h) => `<option value="${h}" ${h === horas ? 'selected' : ''}>Últimas ${h} h</option>`).join('')}</select>`;
@@ -1189,6 +1295,7 @@ async function vFin() {
     <div class="row between"><a class="back" href="#/">‹ Inicio</a>${selector}</div>
     <div class="col" style="gap:2px"><h1>Hoja de fin de turno</h1>
       <span class="muted">${esc(cab)} · ${ss.length} servicios · ${ss.reduce((a, s) => a + n(s.id), 0)} filiaciones</span></div>
+    ${ords.length ? `<div class="card" style="gap:0"><b style="font-size:15px;padding-bottom:4px">Órdenes de servicio</b>${ords.map((o) => ordenFila(o, turnoSel.inicio, false, false)).join('')}</div>` : ''}
     <div class="list">${ss.map((s) => `
       <a class="card link ${s.codigo ? '' : 'warn'}" href="#/servicio/${s.id}" style="gap:3px;padding:10px 14px">
         <div class="row between"><b style="font-size:15px">${hora(s.creado)} · ${esc(s.tipo || 'Servicio')}</b><span class="code ${s.codigo ? '' : 'warn'}">${s.codigo ? esc(codeOf(s.codigo)) : 'Falta'}</span></div>
